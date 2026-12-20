@@ -30,7 +30,7 @@ const bare = (jid) => (jid ? jid.split('@')[0].split(':')[0] : '')
 // Besitzer fest eingetragen, keine .env nötig.
 // Falls WhatsApp dich als "...@lid" meldet, trage den Teil vor dem @ bei OWNER_LID ein.
 const OWNER_NUMBER = '420607126021'
-const OWNER_LID = ''
+const OWNER_LID = '276867399606380' // aus deinem Log: Chat "Notiz an mich"
 
 const OWNER_IDS = new Set(
   [OWNER_NUMBER, OWNER_LID].filter(Boolean).map((v) => bare(v.trim()))
@@ -55,6 +55,16 @@ async function send(sock, jid, content, opts) {
     if (sentIds.size > 500) sentIds.delete(sentIds.values().next().value)
   }
   return sent
+}
+
+// Nummer -> LID über Baileys' Mapping (gibt null zurück, wenn unbekannt)
+async function resolveLid(sock, jid) {
+  try {
+    if (!jid || jid.endsWith('@lid')) return jid
+    return (await sock.signalRepository?.lidMapping?.getLIDForPN(jid)) || null
+  } catch {
+    return null
+  }
 }
 
 const userError = (message) => Object.assign(new Error(message), { user: true })
@@ -293,7 +303,11 @@ const commands = {
   },
 
   // !sudo add <@person | Antwort | Nummer>, !sudo del ..., !sudo list
-  sudo: async (args, { msg }) => {
+  // Wie in deinem anderen Bot: Link-Variante mit festen Namen
+  ytmp3: (args, ctx) => commands.play(args, ctx),
+  ytmp4: (args, ctx) => commands.video(args, ctx),
+
+  sudo: async (args, { sock, msg }) => {
     const action = (args[0] || '').toLowerCase()
     const rest = args.slice(1)
 
@@ -305,7 +319,13 @@ const commands = {
     if (action === 'add' || action === 'del') {
       const targets = getTargets(msg, rest).map(bare).filter((id) => !OWNER_IDS.has(id))
       if (!targets.length) return 'Markiere jemanden, antworte auf dessen Nachricht oder gib eine Nummer an.'
-      for (const id of targets) action === 'add' ? sudoSet.add(id) : sudoSet.delete(id)
+      // Nummer und LID beide speichern, damit der Nutzer in jedem Fall erkannt wird
+      const all = new Set(targets)
+      for (const id of targets) {
+        const lid = await resolveLid(sock, `${id}@s.whatsapp.net`)
+        if (lid) all.add(bare(lid))
+      }
+      for (const id of all) action === 'add' ? sudoSet.add(id) : sudoSet.delete(id)
       saveSudo()
       return action === 'add'
         ? `✅ ${targets.length} Nutzer freigeschaltet.`
@@ -326,7 +346,9 @@ function getRole(sock, msg) {
   if (!chat || chat === 'status@broadcast') return null
 
   const isGroup = chat.endsWith('@g.us')
-  const own = new Set([bare(sock.user?.id), bare(sock.user?.lid)].filter(Boolean))
+  const own = new Set(
+    [bare(sock.user?.id), bare(sock.user?.lid), bare(sock.authState?.creds?.me?.lid)].filter(Boolean)
+  )
 
   // Alle möglichen IDs des Absenders (Baileys liefert bei LIDs die Nummer als Alt-Feld)
   const ids = (
@@ -340,8 +362,9 @@ function getRole(sock, msg) {
   if (key.fromMe) {
     // Gruppen: du selbst. Privat: nur im "Notiz an mich"-Chat,
     // sonst würde der Bot auf alles reagieren, was du anderen schreibst.
-    if (isGroup) return 'owner'
-    return [chat, key.remoteJidAlt].filter(Boolean).map(bare).some((id) => own.has(id)) ? 'owner' : null
+    // Wie in deinem anderen Bot: alles, was du selbst schreibst, gilt als Besitzer.
+    // Reagiert wird nur auf Nachrichten, die mit dem Präfix beginnen.
+    return 'owner'
   }
 
   if (ids.some((id) => OWNER_IDS.has(id))) return 'owner'
@@ -370,8 +393,6 @@ async function start() {
     version,
     auth: state,
     logger,
-    browser: Browsers.macOS('Desktop'),
-    markOnlineOnConnect: false,
   })
 
   sock.ev.on('creds.update', saveCreds)
@@ -384,6 +405,10 @@ async function start() {
 
     if (connection === 'open') {
       console.log(`Verbunden als ${bare(sock.user?.id)}`)
+      // Besitzer-LID automatisch auflösen (wie im anderen Bot)
+      resolveLid(sock, `${OWNER_NUMBER}@s.whatsapp.net`).then((lid) => {
+        if (lid) OWNER_IDS.add(bare(lid))
+      })
     }
 
     if (connection === 'close') {
@@ -414,13 +439,14 @@ async function start() {
         const role = getRole(sock, msg)
         if (!role) {
           // Hilfreich zum Finden deiner LID, falls nichts reagiert (nur Konsole, keine Antwort)
-          if (!msg.key.fromMe && !msg.key.remoteJid?.endsWith('@g.us')) {
-            console.log('Ignoriert von:', msg.key.remoteJid, msg.key.remoteJidAlt || '')
+          if (!msg.key.remoteJid?.endsWith('@g.us')) {
+            console.log('Ignoriert:', msg.key.remoteJid, msg.key.remoteJidAlt || '', 'fromMe=' + !!msg.key.fromMe)
           }
           continue
         }
 
         const text = getText(msg).trim()
+        console.log('Rolle:', role, '| Text:', text.slice(0, 30))
         if (!text.startsWith(PREFIX)) continue
 
         const [rawName, ...args] = text.slice(PREFIX.length).split(/\s+/)
