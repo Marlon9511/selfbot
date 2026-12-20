@@ -3,7 +3,6 @@ import makeWASocket, {
   DisconnectReason,
   fetchLatestBaileysVersion,
   normalizeMessageContent,
-  Browsers,
 } from '@whiskeysockets/baileys'
 import pino from 'pino'
 import qrcode from 'qrcode-terminal'
@@ -18,13 +17,13 @@ const run = promisify(execFile)
 
 // Nicht process.env.PREFIX: Termux setzt diese Variable selbst (auf den Installationspfad)
 const PREFIX = process.env.BOT_PREFIX || '!'
+const DEBUG = process.env.BOT_DEBUG === '1' // BOT_DEBUG=1 npm start zeigt jede eingehende Nachricht
 const AUTH_DIR = 'auth'
 const SUDO_FILE = 'sudo.json'
 const YTDLP = process.env.YTDLP_PATH || 'yt-dlp'
 const MAX_MINUTES = Number(process.env.MAX_MINUTES) || 20
 const logger = pino({ level: 'silent' })
 const STARTED = Date.now() / 1000
-console.log('Bot-Version 6 gestartet, Präfix:', PREFIX)
 
 // "491701234567:12@s.whatsapp.net" -> "491701234567"
 const bare = (jid) => (jid ? jid.split('@')[0].split(':')[0] : '')
@@ -37,6 +36,22 @@ const OWNER_LID = '276867399606380' // aus deinem Log: Chat "Notiz an mich"
 const OWNER_IDS = new Set(
   [OWNER_NUMBER, OWNER_LID].filter(Boolean).map((v) => bare(v.trim()))
 )
+
+// ---------- Kirito-Style ----------
+const LINE = '━━━━━━━━━━━━━━━━━━━━'
+
+// Einheitlicher Rahmen für alle Antworten
+const frame = (title, lines = []) =>
+  [`⚔️ *${title.toUpperCase()}* ⚔️`, LINE, ...lines, LINE, '🖤 _Kirito-Bot_'].join('\n')
+
+const ok = (text) => `✅ ${text}`
+const warn = (text) => `⚠️ ${text}`
+
+// Lebensbalken wie im Spiel: je schneller, desto voller
+function hpBar(ms) {
+  const level = ms < 300 ? 5 : ms < 600 ? 4 : ms < 1000 ? 3 : ms < 2000 ? 2 : 1
+  return '🟩'.repeat(level) + '⬛'.repeat(5 - level)
+}
 
 // ---------- Sudo-Liste (weitere Nutzer, die den Bot verwenden dürfen) ----------
 let sudoSet = new Set()
@@ -94,12 +109,14 @@ function getTargets(msg, args) {
   return [...set]
 }
 
-const participantCmd = (action, label) => async (args, { sock, msg, jid }) => {
+const NO_TARGET = warn('Wen meinst du? Markiere jemanden, antworte auf dessen Nachricht oder gib eine Nummer an.')
+
+const participantCmd = (action, label, icon) => async (args, { sock, msg, jid }) => {
   const targets = getTargets(msg, args)
-  if (!targets.length) return 'Markiere jemanden, antworte auf dessen Nachricht oder gib eine Nummer an.'
+  if (!targets.length) return NO_TARGET
   const res = await sock.groupParticipantsUpdate(jid, targets, action)
-  const ok = res.filter((r) => String(r.status) === '200').length
-  return `${label}: ${ok}/${targets.length} erfolgreich.`
+  const done = res.filter((r) => String(r.status) === '200').length
+  return frame(label, [`${icon} Erfolgreich: *${done}/${targets.length}*`])
 }
 
 const deleteQuietly = async (sock, jid, key) => {
@@ -124,7 +141,7 @@ async function ytFetch(input, kind) {
       )
       info = stdout.trim().split('\n')
     } catch (err) {
-      if (err.code === 'ENOENT') throw userError('yt-dlp ist auf dem Server nicht installiert.')
+      if (err.code === 'ENOENT') throw userError('yt-dlp ist nicht installiert.')
       console.error('yt-dlp info:', err.stderr || err.message)
       throw userError('Nichts gefunden oder Video nicht abrufbar.')
     }
@@ -175,73 +192,76 @@ const groupCommands = {
   // Sichtbarer Tag aller Mitglieder
   tagall: async (args, { sock, msg, jid }) => {
     const meta = await sock.groupMetadata(jid)
-    const head = args.join(' ') || quotedText(msg) || '📢 Alle mal herhören!'
-    const list = meta.participants.map((p) => `• @${bare(p.id)}`).join('\n')
-    await send(sock, jid, { text: `${head}\n\n${list}`, mentions: meta.participants.map((p) => p.id) })
+    const head = args.join(' ') || quotedText(msg) || 'Alle Spieler zu den Waffen!'
+    const list = meta.participants.map((p) => `🗡️ @${bare(p.id)}`)
+    await send(sock, jid, {
+      text: frame('Ruf der Gilde', [`📢 ${head}`, '', ...list]),
+      mentions: meta.participants.map((p) => p.id),
+    })
   },
 
   // Nur Admins taggen
   admins: async (args, { sock, jid }) => {
     const meta = await sock.groupMetadata(jid)
     const admins = meta.participants.filter((p) => p.admin)
-    const list = admins.map((p) => `• @${bare(p.id)}`).join('\n')
+    const list = admins.map((p) => `👑 @${bare(p.id)}`)
     await send(sock, jid, {
-      text: `${args.join(' ') || '👑 Admins'}\n\n${list}`,
+      text: frame('Gildenführer', [`📢 ${args.join(' ') || 'Die Anführer werden gerufen!'}`, '', ...list]),
       mentions: admins.map((p) => p.id),
     })
   },
 
-  kick: participantCmd('remove', 'Entfernt'),
-  add: participantCmd('add', 'Hinzugefügt'),
-  promote: participantCmd('promote', 'Zum Admin gemacht'),
-  demote: participantCmd('demote', 'Admin entzogen'),
+  kick: participantCmd('remove', 'Verbannt', '🚪'),
+  add: participantCmd('add', 'Rekrutiert', '🤝'),
+  promote: participantCmd('promote', 'Befördert', '👑'),
+  demote: participantCmd('demote', 'Degradiert', '⬇️'),
 
   link: async (args, { sock, jid }) => {
     const code = await sock.groupInviteCode(jid)
-    return `https://chat.whatsapp.com/${code}`
+    return frame('Einladung', [`🔗 https://chat.whatsapp.com/${code}`])
   },
 
   revoke: async (args, { sock, jid }) => {
     const code = await sock.groupRevokeInvite(jid)
-    return `Link zurückgesetzt:\nhttps://chat.whatsapp.com/${code}`
+    return frame('Neuer Schlüssel', ['♻️ Link zurückgesetzt:', `🔗 https://chat.whatsapp.com/${code}`])
   },
 
   // Nur Admins dürfen schreiben / alle dürfen schreiben
   lock: async (args, { sock, jid }) => {
     await sock.groupSettingUpdate(jid, 'announcement')
-    return '🔒 Nur noch Admins dürfen schreiben.'
+    return frame('Gilde versiegelt', ['🔒 Nur noch Admins dürfen schreiben.'])
   },
   unlock: async (args, { sock, jid }) => {
     await sock.groupSettingUpdate(jid, 'not_announcement')
-    return '🔓 Alle dürfen wieder schreiben.'
+    return frame('Gilde geöffnet', ['🔓 Alle dürfen wieder schreiben.'])
   },
 
   setname: async (args, { sock, jid }) => {
-    if (!args.length) return `Nutzung: ${PREFIX}setname <neuer Name>`
+    if (!args.length) return warn(`Nutzung: ${PREFIX}setname <neuer Name>`)
     await sock.groupUpdateSubject(jid, args.join(' '))
-    return 'Gruppenname geändert.'
+    return ok('Gruppenname geändert.')
   },
   setdesc: async (args, { sock, jid }) => {
     await sock.groupUpdateDescription(jid, args.join(' '))
-    return 'Beschreibung geändert.'
+    return ok('Beschreibung geändert.')
   },
 
   groupinfo: async (args, { sock, jid }) => {
     const m = await sock.groupMetadata(jid)
     const admins = m.participants.filter((p) => p.admin).length
-    return [
-      `*${m.subject}*`,
-      `Mitglieder: ${m.participants.length} (Admins: ${admins})`,
-      `Erstellt: ${new Date(m.creation * 1000).toLocaleDateString('de-DE')}`,
-      `Nur Admins schreiben: ${m.announce ? 'ja' : 'nein'}`,
-      m.desc ? `\n${m.desc}` : '',
-    ].join('\n')
+    return frame(m.subject, [
+      `👥 Mitglieder: *${m.participants.length}*`,
+      `👑 Admins: *${admins}*`,
+      `📅 Gegründet: *${new Date(m.creation * 1000).toLocaleDateString('de-DE')}*`,
+      `${m.announce ? '🔒' : '🔓'} Schreiben: *${m.announce ? 'nur Admins' : 'alle'}*`,
+      ...(m.desc ? ['', `📜 ${m.desc}`] : []),
+    ])
   },
 
   // Antworte auf eine Nachricht mit !del, um sie zu löschen (fremde nur als Admin)
   del: async (args, { sock, msg, jid }) => {
     const info = ctxInfo(msg)
-    if (!info?.stanzaId) return 'Antworte auf die Nachricht, die gelöscht werden soll.'
+    if (!info?.stanzaId) return warn('Antworte auf die Nachricht, die gelöscht werden soll.')
     const mine = [bare(sock.user?.id), bare(sock.user?.lid)].includes(bare(info.participant))
     await sock.sendMessage(jid, {
       delete: { remoteJid: jid, fromMe: mine, id: info.stanzaId, participant: info.participant },
@@ -257,70 +277,96 @@ const OWNER_ONLY = new Set(['sudo'])
 
 // ---------- Befehle ----------
 const commands = {
-  help: () =>
-    [
-      '*Befehle*',
-      `${PREFIX}ping – Lebenszeichen`,
-      `${PREFIX}time – aktuelle Uhrzeit`,
-      `${PREFIX}echo <text> – wiederholt deinen Text`,
-      `${PREFIX}play <suche oder link> – Audio (MP3) von YouTube`,
-      `${PREFIX}video <suche oder link> – Video (MP4, 480p) von YouTube`,
-      `${PREFIX}sudo add|del|list – Nutzer freischalten (nur Besitzer)`,
-      `${PREFIX}help – diese Hilfe`,
+  help: () => {
+    const p = PREFIX
+    return [
+      `⚔️ *KIRITO-BOT* ⚔️`,
+      '_Der schwarze Schwertkämpfer_',
+      LINE,
+      '🗡️ *ALLGEMEIN*',
+      `› ${p}ping — Reaktionszeit`,
+      `› ${p}time — Uhrzeit`,
+      `› ${p}echo <text> — Text wiederholen`,
+      `› ${p}help — dieses Menü`,
       '',
-      '*Gruppenbefehle*',
-      `${PREFIX}hidetag [text] – alle unsichtbar taggen (auch als Antwort auf Nachricht)`,
-      `${PREFIX}tagall [text] – alle sichtbar taggen`,
-      `${PREFIX}admins [text] – nur Admins taggen`,
-      `${PREFIX}kick / add / promote / demote – @person, Antwort oder Nummer`,
-      `${PREFIX}link / revoke – Einladungslink anzeigen / zurücksetzen`,
-      `${PREFIX}lock / unlock – nur Admins schreiben / alle schreiben`,
-      `${PREFIX}setname <name> / setdesc <text>`,
-      `${PREFIX}groupinfo – Infos zur Gruppe`,
-      `${PREFIX}del – Antwort auf Nachricht löscht sie`,
-    ].join('\n'),
+      '🎵 *MEDIEN*',
+      `› ${p}play <suche/link> — MP3 von YouTube`,
+      `› ${p}video <suche/link> — MP4 von YouTube`,
+      `› ${p}ytmp3 / ${p}ytmp4 <link> — wie oben`,
+      '',
+      '🛡️ *GRUPPE*',
+      `› ${p}hidetag [text] — alle unsichtbar taggen`,
+      `› ${p}tagall [text] — alle sichtbar taggen`,
+      `› ${p}admins [text] — Admins taggen`,
+      `› ${p}groupinfo — Infos zur Gruppe`,
+      `› ${p}link / ${p}revoke — Einladungslink`,
+      `› ${p}del — Antwort auf Nachricht löscht sie`,
+      '',
+      '👑 *VERWALTUNG*',
+      `› ${p}kick / ${p}add — verbannen / rekrutieren`,
+      `› ${p}promote / ${p}demote — Admin geben / nehmen`,
+      `› ${p}lock / ${p}unlock — Schreibrechte`,
+      `› ${p}setname / ${p}setdesc — Name / Beschreibung`,
+      `› ${p}sudo add|del|list — Verbündete (nur Besitzer)`,
+      LINE,
+      '🖤 _Link Start!_',
+    ].join('\n')
+  },
 
-  ping: () => 'pong 🏓',
+  // Misst, wie lange das Senden der Antwort dauert, und trägt die Zeit danach nach
+  ping: async (args, { sock, msg, jid }) => {
+    const start = Date.now()
+    const sent = await send(sock, jid, { text: '⚔️ Switch!' }, { quoted: msg })
+    const ms = Date.now() - start
+    const text = frame('Pong', [`⏱️ Reaktionszeit: *${ms} ms*`, hpBar(ms)])
+    try {
+      await sock.sendMessage(jid, { text, edit: sent.key })
+    } catch {
+      await send(sock, jid, { text })
+    }
+  },
 
   time: () =>
-    new Date().toLocaleString('de-DE', { timeZone: 'Europe/Berlin' }),
+    frame('Uhrzeit', [
+      `🕒 ${new Date().toLocaleString('de-DE', { timeZone: 'Europe/Berlin', dateStyle: 'full', timeStyle: 'medium' })}`,
+    ]),
 
-  echo: (args) => args.join(' ') || 'Nichts zum Wiederholen.',
+  echo: (args) => (args.length ? args.join(' ') : warn('Nichts zum Wiederholen.')),
 
   play: async (args, { sock, msg, jid }) => {
     const q = args.join(' ').trim()
-    if (!q) return `Nutzung: ${PREFIX}play <Suchbegriff oder YouTube-Link>`
-    await send(sock, jid, { text: '⏳ Suche und lade ...' }, { quoted: msg })
+    if (!q) return warn(`Nutzung: ${PREFIX}play <Suchbegriff oder YouTube-Link>`)
+    await send(sock, jid, { text: '🎵 Suche läuft ... _Link Start!_' }, { quoted: msg })
     const { title, buffer } = await ytFetch(q, 'audio')
     await send(sock, jid, { audio: buffer, mimetype: 'audio/mpeg', fileName: `${title}.mp3` }, { quoted: msg })
-    return `🎵 ${title}`
+    return frame('Jetzt läuft', [`🎵 ${title}`])
   },
 
   video: async (args, { sock, msg, jid }) => {
     const q = args.join(' ').trim()
-    if (!q) return `Nutzung: ${PREFIX}video <Suchbegriff oder YouTube-Link>`
-    await send(sock, jid, { text: '⏳ Suche und lade ...' }, { quoted: msg })
+    if (!q) return warn(`Nutzung: ${PREFIX}video <Suchbegriff oder YouTube-Link>`)
+    await send(sock, jid, { text: '🎬 Suche läuft ... _Link Start!_' }, { quoted: msg })
     const { title, buffer } = await ytFetch(q, 'video')
-    await send(sock, jid, { video: buffer, mimetype: 'video/mp4', caption: `🎬 ${title}` }, { quoted: msg })
+    await send(sock, jid, { video: buffer, mimetype: 'video/mp4', caption: frame('Video', [`🎬 ${title}`]) }, { quoted: msg })
   },
 
-  // !sudo add <@person | Antwort | Nummer>, !sudo del ..., !sudo list
-  // Wie in deinem anderen Bot: Link-Variante mit festen Namen
+  // Link-Varianten wie in deinem anderen Bot
   ytmp3: (args, ctx) => commands.play(args, ctx),
   ytmp4: (args, ctx) => commands.video(args, ctx),
 
+  // !sudo add <@person | Antwort | Nummer>, !sudo del ..., !sudo list
   sudo: async (args, { sock, msg }) => {
     const action = (args[0] || '').toLowerCase()
     const rest = args.slice(1)
 
     if (action === 'list') {
-      if (!sudoSet.size) return 'Keine Sudo-User.'
-      return ['*Sudo-User*', ...[...sudoSet].map((id) => `• ${id}`)].join('\n')
+      if (!sudoSet.size) return frame('Verbündete', ['Noch niemand freigeschaltet.'])
+      return frame('Verbündete', [...sudoSet].map((id) => `🗡️ ${id}`))
     }
 
     if (action === 'add' || action === 'del') {
       const targets = getTargets(msg, rest).map(bare).filter((id) => !OWNER_IDS.has(id))
-      if (!targets.length) return 'Markiere jemanden, antworte auf dessen Nachricht oder gib eine Nummer an.'
+      if (!targets.length) return NO_TARGET
       // Nummer und LID beide speichern, damit der Nutzer in jedem Fall erkannt wird
       const all = new Set(targets)
       for (const id of targets) {
@@ -330,11 +376,11 @@ const commands = {
       for (const id of all) action === 'add' ? sudoSet.add(id) : sudoSet.delete(id)
       saveSudo()
       return action === 'add'
-        ? `✅ ${targets.length} Nutzer freigeschaltet.`
-        : `🗑️ ${targets.length} Nutzer entfernt.`
+        ? frame('Neuer Verbündeter', [`🤝 ${targets.length} Nutzer freigeschaltet.`])
+        : frame('Bündnis beendet', [`🗑️ ${targets.length} Nutzer entfernt.`])
     }
 
-    return `Nutzung: ${PREFIX}sudo add|del|list [@person / Antwort / Nummer]`
+    return warn(`Nutzung: ${PREFIX}sudo add|del|list [@person / Antwort / Nummer]`)
   },
 
   ...groupCommands,
@@ -348,9 +394,6 @@ function getRole(sock, msg) {
   if (!chat || chat === 'status@broadcast') return null
 
   const isGroup = chat.endsWith('@g.us')
-  const own = new Set(
-    [bare(sock.user?.id), bare(sock.user?.lid), bare(sock.authState?.creds?.me?.lid)].filter(Boolean)
-  )
 
   // Alle möglichen IDs des Absenders (Baileys liefert bei LIDs die Nummer als Alt-Feld)
   const ids = (
@@ -361,13 +404,9 @@ function getRole(sock, msg) {
     .filter(Boolean)
     .map(bare)
 
-  if (key.fromMe) {
-    // Gruppen: du selbst. Privat: nur im "Notiz an mich"-Chat,
-    // sonst würde der Bot auf alles reagieren, was du anderen schreibst.
-    // Wie in deinem anderen Bot: alles, was du selbst schreibst, gilt als Besitzer.
-    // Reagiert wird nur auf Nachrichten, die mit dem Präfix beginnen.
-    return 'owner'
-  }
+  // Alles, was du selbst schreibst, gilt als Besitzer.
+  // Reagiert wird nur auf Nachrichten, die mit dem Präfix beginnen.
+  if (key.fromMe) return 'owner'
 
   if (ids.some((id) => OWNER_IDS.has(id))) return 'owner'
   if (ids.some((id) => sudoSet.has(id))) return 'sudo'
@@ -401,13 +440,13 @@ async function start() {
 
   sock.ev.on('connection.update', ({ connection, lastDisconnect, qr }) => {
     if (qr) {
-      console.log('Scanne den QR-Code in WhatsApp (Einstellungen > Verknüpfte Geräte):')
+      console.log('📱 Scanne den QR-Code in WhatsApp (Einstellungen > Verknüpfte Geräte):')
       qrcode.generate(qr, { small: true })
     }
 
     if (connection === 'open') {
-      console.log(`Verbunden als ${bare(sock.user?.id)}`)
-      // Besitzer-LID automatisch auflösen (wie im anderen Bot)
+      console.log(`⚔️  Link Start! Verbunden als ${bare(sock.user?.id)} (Präfix: ${PREFIX})`)
+      // Besitzer-LID automatisch auflösen
       resolveLid(sock, `${OWNER_NUMBER}@s.whatsapp.net`).then((lid) => {
         if (lid) OWNER_IDS.add(bare(lid))
       })
@@ -416,17 +455,15 @@ async function start() {
     if (connection === 'close') {
       const code = lastDisconnect?.error?.output?.statusCode
       if (code === DisconnectReason.loggedOut) {
-        console.log(`Abgemeldet. Lösche den Ordner "${AUTH_DIR}" und starte neu, um dich neu zu verbinden.`)
+        console.log(`🚪 Abgemeldet. Lösche den Ordner "${AUTH_DIR}" und starte neu, um dich neu zu verbinden.`)
         process.exit(0)
       }
-      console.log(`Verbindung getrennt (Code ${code}), verbinde neu ...`)
+      console.log(`🔄 Verbindung getrennt (Code ${code}), verbinde neu ...`)
       setTimeout(start, 3000)
     }
   })
 
   sock.ev.on('messages.upsert', async ({ messages, type }) => {
-    console.log('upsert:', type, messages.length)
-
     // Eigene Nachrichten vom Handy kommen oft als "append" an
     if (type !== 'notify' && type !== 'append') return
 
@@ -436,24 +473,21 @@ async function start() {
 
         // Alte Nachrichten (z. B. History-Sync) ignorieren
         const ts = Number(msg.messageTimestamp) || 0
-        if (ts && ts < STARTED - 30) {
-          console.log('Zu alt, übersprungen:', Math.round(STARTED - ts), 'Sekunden')
-          continue
-        }
+        if (ts && ts < STARTED - 30) continue
 
-        console.log('Nachricht:', type, 'fromMe=' + !!msg.key.fromMe, msg.key.remoteJid, Object.keys(msg.message).join(','))
+        if (DEBUG) {
+          console.log('Nachricht:', type, 'fromMe=' + !!msg.key.fromMe, msg.key.remoteJid, Object.keys(msg.message).join(','))
+        }
 
         const role = getRole(sock, msg)
         if (!role) {
-          // Hilfreich zum Finden deiner LID, falls nichts reagiert (nur Konsole, keine Antwort)
-          if (!msg.key.remoteJid?.endsWith('@g.us')) {
-            console.log('Ignoriert:', msg.key.remoteJid, msg.key.remoteJidAlt || '', 'fromMe=' + !!msg.key.fromMe)
+          if (DEBUG && !msg.key.remoteJid?.endsWith('@g.us')) {
+            console.log('Ignoriert:', msg.key.remoteJid, msg.key.remoteJidAlt || '')
           }
           continue
         }
 
         const text = getText(msg).trim()
-        console.log('Rolle:', role, '| Text:', text.slice(0, 30))
         if (!text.startsWith(PREFIX)) continue
 
         const [rawName, ...args] = text.slice(PREFIX.length).split(/\s+/)
@@ -462,18 +496,20 @@ async function start() {
         const jid = msg.key.remoteJid
         const isGroup = jid.endsWith('@g.us')
 
+        console.log(`⚔️  [${role}] ${PREFIX}${name}`)
+
         if (!handler) {
-          await send(sock, jid, { text: `Unbekannter Befehl. ${PREFIX}help zeigt alle Befehle.` }, { quoted: msg })
+          await send(sock, jid, { text: `❓ Unbekannter Skill. ${PREFIX}help zeigt dein Menü.` }, { quoted: msg })
           continue
         }
 
         if (OWNER_ONLY.has(name) && role !== 'owner') {
-          await send(sock, jid, { text: 'Das darf nur der Besitzer.' }, { quoted: msg })
+          await send(sock, jid, { text: '🔒 Das darf nur der schwarze Schwertkämpfer (Besitzer).' }, { quoted: msg })
           continue
         }
 
         if (GROUP_ONLY.has(name) && !isGroup) {
-          await send(sock, jid, { text: 'Das geht nur in Gruppen.' }, { quoted: msg })
+          await send(sock, jid, { text: '🏰 Dieser Skill funktioniert nur in Gruppen.' }, { quoted: msg })
           continue
         }
 
@@ -485,7 +521,11 @@ async function start() {
           await send(
             sock,
             msg.key.remoteJid,
-            { text: err.user ? `❌ ${err.message}` : '❌ Fehlgeschlagen. Bei Gruppenaktionen braucht der Bot Admin-Rechte.' },
+            {
+              text: err.user
+                ? `❌ ${err.message}`
+                : '❌ Der Skill ist fehlgeschlagen. Bei Gruppenaktionen braucht der Bot Admin-Rechte.',
+            },
             { quoted: msg }
           )
         } catch {}
