@@ -1,0 +1,5 @@
+// Erstellt die .gitignore im aktuellen Ordner: node make-gitignore.js
+import { writeFileSync } from 'node:fs'
+
+writeFileSync('.gitignore', 'node_modules/\nauth/\n.env\n')
+console.log('.gitignore erstellt')
