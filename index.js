@@ -2,6 +2,7 @@ import makeWASocket, {
   useMultiFileAuthState,
   DisconnectReason,
   fetchLatestBaileysVersion,
+  normalizeMessageContent,
   Browsers,
 } from '@whiskeysockets/baileys'
 import pino from 'pino'
@@ -29,7 +30,7 @@ const bare = (jid) => (jid ? jid.split('@')[0].split(':')[0] : '')
 // Besitzer fest eingetragen, keine .env nötig.
 // Falls WhatsApp dich als "...@lid" meldet, trage den Teil vor dem @ bei OWNER_LID ein.
 const OWNER_NUMBER = '420607126021'
-const OWNER_LID = '276867399606380@lid'
+const OWNER_LID = ''
 
 const OWNER_IDS = new Set(
   [OWNER_NUMBER, OWNER_LID].filter(Boolean).map((v) => bare(v.trim()))
@@ -59,7 +60,7 @@ async function send(sock, jid, content, opts) {
 const userError = (message) => Object.assign(new Error(message), { user: true })
 
 const ctxInfo = (msg) => {
-  const m = msg.message
+  const m = normalizeMessageContent(msg.message)
   return (m?.extendedTextMessage || m?.imageMessage || m?.videoMessage)?.contextInfo
 }
 
@@ -349,7 +350,7 @@ function getRole(sock, msg) {
 }
 
 function getText(msg) {
-  const m = msg.message
+  const m = normalizeMessageContent(msg.message)
   if (!m) return ''
   return (
     m.conversation ||
@@ -408,7 +409,7 @@ async function start() {
         const ts = Number(msg.messageTimestamp) || 0
         if (ts && ts < STARTED - 30) continue
 
-        console.log('Nachricht:', type, 'fromMe=' + !!msg.key.fromMe, msg.key.remoteJid)
+        console.log('Nachricht:', type, 'fromMe=' + !!msg.key.fromMe, msg.key.remoteJid, Object.keys(msg.message).join(','))
 
         const role = getRole(sock, msg)
         if (!role) {
