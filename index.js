@@ -6,9 +6,20 @@ import makeWASocket, {
 } from '@whiskeysockets/baileys'
 import pino from 'pino'
 import qrcode from 'qrcode-terminal'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+
+const run = promisify(execFile)
 
 const PREFIX = process.env.PREFIX || '!'
 const AUTH_DIR = 'auth'
+const SUDO_FILE = 'sudo.json'
+const YTDLP = process.env.YTDLP_PATH || 'yt-dlp'
+const MAX_MINUTES = Number(process.env.MAX_MINUTES) || 20
 const logger = pino({ level: 'silent' })
 
 // "491701234567:12@s.whatsapp.net" -> "491701234567"
@@ -25,6 +36,15 @@ if (OWNER_IDS.size === 0) {
   process.exit(1)
 }
 
+// ---------- Sudo-Liste (weitere Nutzer, die den Bot verwenden dürfen) ----------
+let sudoSet = new Set()
+try {
+  if (existsSync(SUDO_FILE)) sudoSet = new Set(JSON.parse(readFileSync(SUDO_FILE, 'utf8')))
+} catch (err) {
+  console.error('sudo.json konnte nicht gelesen werden:', err.message)
+}
+const saveSudo = () => writeFileSync(SUDO_FILE, JSON.stringify([...sudoSet], null, 2))
+
 // ---------- Helfer ----------
 // Merkt sich die IDs eigener Antworten, damit der Bot nie auf sich selbst reagiert
 const sentIds = new Set()
@@ -36,6 +56,8 @@ async function send(sock, jid, content, opts) {
   }
   return sent
 }
+
+const userError = (message) => Object.assign(new Error(message), { user: true })
 
 const ctxInfo = (msg) => {
   const m = msg.message
@@ -72,6 +94,60 @@ const deleteQuietly = async (sock, jid, key) => {
   try {
     await sock.sendMessage(jid, { delete: key })
   } catch {}
+}
+
+// ---------- YouTube-Download über yt-dlp (muss installiert sein, dazu ffmpeg) ----------
+async function ytFetch(input, kind) {
+  const dir = await mkdtemp(path.join(tmpdir(), 'wabot-'))
+  try {
+    const query = /^https?:\/\//i.test(input) ? input : `ytsearch1:${input}`
+
+    // 1) Infos holen (Titel, Dauer, echte URL)
+    let info
+    try {
+      const { stdout } = await run(
+        YTDLP,
+        ['--no-playlist', '--skip-download', '--print', 'title', '--print', 'duration', '--print', 'webpage_url', query],
+        { timeout: 60_000 }
+      )
+      info = stdout.trim().split('\n')
+    } catch (err) {
+      if (err.code === 'ENOENT') throw userError('yt-dlp ist auf dem Server nicht installiert.')
+      console.error('yt-dlp info:', err.stderr || err.message)
+      throw userError('Nichts gefunden oder Video nicht abrufbar.')
+    }
+    const [title, durationRaw, url] = info
+    const duration = Number(durationRaw)
+    if (!(duration <= MAX_MINUTES * 60)) {
+      throw userError(`Zu lang oder Livestream (Limit: ${MAX_MINUTES} Minuten).`)
+    }
+
+    // 2) Herunterladen
+    const out = path.join(dir, 'out.%(ext)s')
+    const args =
+      kind === 'audio'
+        ? ['--no-playlist', '-x', '--audio-format', 'mp3', '-o', out, url]
+        : [
+            '--no-playlist',
+            '-f', 'bv*[height<=480][ext=mp4]+ba[ext=m4a]/b[height<=480][ext=mp4]/b[height<=480]',
+            '--merge-output-format', 'mp4',
+            '--max-filesize', '60M',
+            '-o', out,
+            url,
+          ]
+    try {
+      await run(YTDLP, args, { timeout: 5 * 60_000, maxBuffer: 10 * 1024 * 1024 })
+    } catch (err) {
+      console.error('yt-dlp download:', err.stderr || err.message)
+      throw userError('Download fehlgeschlagen (Datei evtl. zu groß, oder ffmpeg fehlt).')
+    }
+
+    const file = (await readdir(dir)).find((f) => f.startsWith('out.'))
+    if (!file) throw userError('Download fehlgeschlagen.')
+    return { title, buffer: await readFile(path.join(dir, file)) }
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
 }
 
 // ---------- Gruppenbefehle (nur in Gruppen, Bot braucht dafür meist Admin-Rechte) ----------
@@ -164,6 +240,9 @@ const groupCommands = {
 
 const GROUP_ONLY = new Set(Object.keys(groupCommands))
 
+// Diese Befehle darf nur der Besitzer nutzen, nicht die Sudo-User
+const OWNER_ONLY = new Set(['sudo'])
+
 // ---------- Befehle ----------
 const commands = {
   help: () =>
@@ -172,6 +251,9 @@ const commands = {
       `${PREFIX}ping – Lebenszeichen`,
       `${PREFIX}time – aktuelle Uhrzeit`,
       `${PREFIX}echo <text> – wiederholt deinen Text`,
+      `${PREFIX}play <suche oder link> – Audio (MP3) von YouTube`,
+      `${PREFIX}video <suche oder link> – Video (MP4, 480p) von YouTube`,
+      `${PREFIX}sudo add|del|list – Nutzer freischalten (nur Besitzer)`,
       `${PREFIX}help – diese Hilfe`,
       '',
       '*Gruppenbefehle*',
@@ -193,38 +275,78 @@ const commands = {
 
   echo: (args) => args.join(' ') || 'Nichts zum Wiederholen.',
 
+  play: async (args, { sock, msg, jid }) => {
+    const q = args.join(' ').trim()
+    if (!q) return `Nutzung: ${PREFIX}play <Suchbegriff oder YouTube-Link>`
+    await send(sock, jid, { text: '⏳ Suche und lade ...' }, { quoted: msg })
+    const { title, buffer } = await ytFetch(q, 'audio')
+    await send(sock, jid, { audio: buffer, mimetype: 'audio/mpeg', fileName: `${title}.mp3` }, { quoted: msg })
+    return `🎵 ${title}`
+  },
+
+  video: async (args, { sock, msg, jid }) => {
+    const q = args.join(' ').trim()
+    if (!q) return `Nutzung: ${PREFIX}video <Suchbegriff oder YouTube-Link>`
+    await send(sock, jid, { text: '⏳ Suche und lade ...' }, { quoted: msg })
+    const { title, buffer } = await ytFetch(q, 'video')
+    await send(sock, jid, { video: buffer, mimetype: 'video/mp4', caption: `🎬 ${title}` }, { quoted: msg })
+  },
+
+  // !sudo add <@person | Antwort | Nummer>, !sudo del ..., !sudo list
+  sudo: async (args, { msg }) => {
+    const action = (args[0] || '').toLowerCase()
+    const rest = args.slice(1)
+
+    if (action === 'list') {
+      if (!sudoSet.size) return 'Keine Sudo-User.'
+      return ['*Sudo-User*', ...[...sudoSet].map((id) => `• ${id}`)].join('\n')
+    }
+
+    if (action === 'add' || action === 'del') {
+      const targets = getTargets(msg, rest).map(bare).filter((id) => !OWNER_IDS.has(id))
+      if (!targets.length) return 'Markiere jemanden, antworte auf dessen Nachricht oder gib eine Nummer an.'
+      for (const id of targets) action === 'add' ? sudoSet.add(id) : sudoSet.delete(id)
+      saveSudo()
+      return action === 'add'
+        ? `✅ ${targets.length} Nutzer freigeschaltet.`
+        : `🗑️ ${targets.length} Nutzer entfernt.`
+    }
+
+    return `Nutzung: ${PREFIX}sudo add|del|list [@person / Antwort / Nummer]`
+  },
+
   ...groupCommands,
 }
 
 // ---------- Berechtigung ----------
-function isAllowed(sock, msg) {
+// Gibt 'owner', 'sudo' oder null zurück
+function getRole(sock, msg) {
   const key = msg.key
   const chat = key.remoteJid
-  if (!chat || chat === 'status@broadcast') return false
+  if (!chat || chat === 'status@broadcast') return null
 
+  const isGroup = chat.endsWith('@g.us')
   const own = new Set([bare(sock.user?.id), bare(sock.user?.lid)].filter(Boolean))
 
-  // Gruppen: nur wenn der Absender du selbst bist
-  if (chat.endsWith('@g.us')) {
-    if (key.fromMe) return true
-    return [key.participant, key.participantAlt]
-      .filter(Boolean)
-      .map(bare)
-      .some((id) => OWNER_IDS.has(id))
-  }
-
-  // Alle möglichen IDs des Gegenübers (Baileys liefert bei LIDs die Nummer als Alt-Feld)
-  const ids = [chat, key.remoteJidAlt, key.participant, key.participantAlt]
+  // Alle möglichen IDs des Absenders (Baileys liefert bei LIDs die Nummer als Alt-Feld)
+  const ids = (
+    isGroup
+      ? [key.participant, key.participantAlt]
+      : [chat, key.remoteJidAlt, key.participant, key.participantAlt]
+  )
     .filter(Boolean)
     .map(bare)
 
   if (key.fromMe) {
-    // Eigene Nachrichten nur im "Notiz an mich"-Chat akzeptieren,
+    // Gruppen: du selbst. Privat: nur im "Notiz an mich"-Chat,
     // sonst würde der Bot auf alles reagieren, was du anderen schreibst.
-    return ids.some((id) => own.has(id))
+    if (isGroup) return 'owner'
+    return [chat, key.remoteJidAlt].filter(Boolean).map(bare).some((id) => own.has(id)) ? 'owner' : null
   }
 
-  return ids.some((id) => OWNER_IDS.has(id))
+  if (ids.some((id) => OWNER_IDS.has(id))) return 'owner'
+  if (ids.some((id) => sudoSet.has(id))) return 'sudo'
+  return null
 }
 
 function getText(msg) {
@@ -282,7 +404,8 @@ async function start() {
       try {
         if (!msg.message || sentIds.has(msg.key.id)) continue
 
-        if (!isAllowed(sock, msg)) {
+        const role = getRole(sock, msg)
+        if (!role) {
           // Hilfreich zum Finden deiner LID, falls nichts reagiert (nur Konsole, keine Antwort)
           if (!msg.key.fromMe && !msg.key.remoteJid?.endsWith('@g.us')) {
             console.log('Ignoriert von:', msg.key.remoteJid, msg.key.remoteJidAlt || '')
@@ -293,8 +416,9 @@ async function start() {
         const text = getText(msg).trim()
         if (!text.startsWith(PREFIX)) continue
 
-        const [name, ...args] = text.slice(PREFIX.length).split(/\s+/)
-        const handler = commands[name.toLowerCase()]
+        const [rawName, ...args] = text.slice(PREFIX.length).split(/\s+/)
+        const name = rawName.toLowerCase()
+        const handler = commands[name]
         const jid = msg.key.remoteJid
         const isGroup = jid.endsWith('@g.us')
 
@@ -303,12 +427,17 @@ async function start() {
           continue
         }
 
-        if (GROUP_ONLY.has(name.toLowerCase()) && !isGroup) {
+        if (OWNER_ONLY.has(name) && role !== 'owner') {
+          await send(sock, jid, { text: 'Das darf nur der Besitzer.' }, { quoted: msg })
+          continue
+        }
+
+        if (GROUP_ONLY.has(name) && !isGroup) {
           await send(sock, jid, { text: 'Das geht nur in Gruppen.' }, { quoted: msg })
           continue
         }
 
-        const reply = await handler(args, { sock, msg, jid })
+        const reply = await handler(args, { sock, msg, jid, role })
         if (reply) await send(sock, jid, { text: reply }, { quoted: msg })
       } catch (err) {
         console.error('Fehler bei Nachricht:', err)
@@ -316,7 +445,7 @@ async function start() {
           await send(
             sock,
             msg.key.remoteJid,
-            { text: '❌ Fehlgeschlagen. Für Gruppenaktionen braucht der Bot Admin-Rechte.' },
+            { text: err.user ? `❌ ${err.message}` : '❌ Fehlgeschlagen. Bei Gruppenaktionen braucht der Bot Admin-Rechte.' },
             { quoted: msg }
           )
         } catch {}
