@@ -16,7 +16,8 @@ import path from 'node:path'
 
 const run = promisify(execFile)
 
-const PREFIX = process.env.PREFIX || '!'
+// Nicht process.env.PREFIX: Termux setzt diese Variable selbst (auf den Installationspfad)
+const PREFIX = process.env.BOT_PREFIX || '!'
 const AUTH_DIR = 'auth'
 const SUDO_FILE = 'sudo.json'
 const YTDLP = process.env.YTDLP_PATH || 'yt-dlp'
