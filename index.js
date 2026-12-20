@@ -23,6 +23,7 @@ const YTDLP = process.env.YTDLP_PATH || 'yt-dlp'
 const MAX_MINUTES = Number(process.env.MAX_MINUTES) || 20
 const logger = pino({ level: 'silent' })
 const STARTED = Date.now() / 1000
+console.log('Bot-Version 6 gestartet, Präfix:', PREFIX)
 
 // "491701234567:12@s.whatsapp.net" -> "491701234567"
 const bare = (jid) => (jid ? jid.split('@')[0].split(':')[0] : '')
@@ -423,6 +424,8 @@ async function start() {
   })
 
   sock.ev.on('messages.upsert', async ({ messages, type }) => {
+    console.log('upsert:', type, messages.length)
+
     // Eigene Nachrichten vom Handy kommen oft als "append" an
     if (type !== 'notify' && type !== 'append') return
 
@@ -432,7 +435,10 @@ async function start() {
 
         // Alte Nachrichten (z. B. History-Sync) ignorieren
         const ts = Number(msg.messageTimestamp) || 0
-        if (ts && ts < STARTED - 30) continue
+        if (ts && ts < STARTED - 30) {
+          console.log('Zu alt, übersprungen:', Math.round(STARTED - ts), 'Sekunden')
+          continue
+        }
 
         console.log('Nachricht:', type, 'fromMe=' + !!msg.key.fromMe, msg.key.remoteJid, Object.keys(msg.message).join(','))
 
