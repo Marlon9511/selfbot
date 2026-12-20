@@ -25,16 +25,14 @@ const logger = pino({ level: 'silent' })
 // "491701234567:12@s.whatsapp.net" -> "491701234567"
 const bare = (jid) => (jid ? jid.split('@')[0].split(':')[0] : '')
 
-const OWNER_IDS = new Set(
-  [process.env.OWNER_NUMBER, process.env.OWNER_LID]
-    .filter(Boolean)
-    .map((v) => bare(v.trim()))
-)
+// Besitzer fest eingetragen, keine .env nötig.
+// Falls WhatsApp dich als "...@lid" meldet, trage den Teil vor dem @ bei OWNER_LID ein.
+const OWNER_NUMBER = '420607126021'
+const OWNER_LID = ''
 
-if (OWNER_IDS.size === 0) {
-  console.error('Fehler: OWNER_NUMBER fehlt. Kopiere .env.example nach .env und trage deine Nummer ein.')
-  process.exit(1)
-}
+const OWNER_IDS = new Set(
+  [OWNER_NUMBER, OWNER_LID].filter(Boolean).map((v) => bare(v.trim()))
+)
 
 // ---------- Sudo-Liste (weitere Nutzer, die den Bot verwenden dürfen) ----------
 let sudoSet = new Set()
