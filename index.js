@@ -29,7 +29,7 @@ const bare = (jid) => (jid ? jid.split('@')[0].split(':')[0] : '')
 // Besitzer fest eingetragen, keine .env nötig.
 // Falls WhatsApp dich als "...@lid" meldet, trage den Teil vor dem @ bei OWNER_LID ein.
 const OWNER_NUMBER = '420607126021'
-const OWNER_LID = ''
+const OWNER_LID = '276867399606380@lid'
 
 const OWNER_IDS = new Set(
   [OWNER_NUMBER, OWNER_LID].filter(Boolean).map((v) => bare(v.trim()))
