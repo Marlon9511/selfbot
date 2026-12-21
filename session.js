@@ -19,10 +19,10 @@ const run = promisify(execFile)
 // 🔑 HIER DEINEN VERIPHONE-API-KEY EINTRAGEN (zwischen die Anführungszeichen)
 // Key holen: https://veriphone.io (Registrieren -> Dashboard)
 // ============================================================
-const VERIPHONE_KEY = '6F8511966AC64D949EBFB7941B8F32C1'
+const VERIPHONE_KEY = 'HIER_DEIN_KEY_EINTRAGEN'
 
 // 🔑 Key für Ban-Check und Einspruch (baron0.com)
-const BANCHECK_KEY = 'bk_v1_LEQw72qWid0k6g11t232I-Ga6qcTX6OugSk0OnAeuGc-TNgZ7R68TjBrvGq0WIFYEqsxE0zPIPIIRaj9xgOmV_XHmU8NBJBMilMFSLpQclHt3gsHZK3x72dII4mk9lpNfZZByY7vLd95eOdRaBhxVVNe42Wn5donWCUt7wYBeisDZLEzqmp38G62Zg9wTOpVyY_Urlz6H5fgaSVkEPHsdkhvhcEjd2clgDwzgzFwqIrLSdiBYHTdgjwSFpr33dU244H2yThWlPt962raD3jCHAn8c9cAtJDpEFmu9wGxUbZtr5uAecZ6RHECWGkdvQyA20n0eJxRiioHE67bYIh5wTVOt_mfxUMRgqJTprocFNjTAPsF6JrmrlleoJj74P_HJwXD_WBBRCNTLKf6JZwGluNGJU1ipPgHpYJ2PJOlPZ0uOm2D646XmhJB5ImgO_rXACrvudJCB3yXPAY60qS16ha-0e_5bU_eeNNUAuwcP6ztAkVEusd6B_txP-vA_RfkLC-P7rcKHKwxWZt0lLGtV_GwKRV53RL_lz7fUwFE9-_SN2hdOpotVgQny1s7Z5KeTT1WAnhN3aVaAw'
+const BANCHECK_KEY = 'HIER_DEIN_BANCHECK_KEY_EINTRAGEN'
 // ============================================================
 
 // Nicht process.env.PREFIX: Termux setzt diese Variable selbst (auf den Installationspfad)
@@ -323,12 +323,13 @@ function banErrorText(status, body) {
   return `HTTP ${status}${body ? ' — ' + String(body).slice(0, 300) : ''}`
 }
 
-async function bancheckApi(method, endpoint, payload) {
+// timeout einstellbar, Statuscode hängt am Fehler (404 beim Appeal-Status wird so erkannt)
+async function bancheckApi(method, endpoint, payload, timeout = 30_000) {
   if (!BANCHECK_KEY || BANCHECK_KEY.startsWith('HIER_')) {
     throw userError('Kein Ban-Check-Key eingetragen (BANCHECK_KEY oben in der Datei).')
   }
   const url = new URL(BANCHECK_API_BASE + endpoint)
-  const opts = { method, headers: { Authorization: 'Bearer ' + BANCHECK_KEY }, signal: AbortSignal.timeout(30_000) }
+  const opts = { method, headers: { Authorization: 'Bearer ' + BANCHECK_KEY }, signal: AbortSignal.timeout(timeout) }
   if (method === 'GET') {
     for (const [k, v] of Object.entries(payload || {})) url.searchParams.set(k, v)
   } else {
@@ -345,11 +346,48 @@ async function bancheckApi(method, endpoint, payload) {
   }
   if (!res.ok) {
     console.error('[bancheck] HTTP', res.status, endpoint, JSON.stringify(body))
-    throw userError(banErrorText(res.status, body))
+    throw Object.assign(userError(banErrorText(res.status, body)), { statusCode: res.status })
   }
   console.log('[bancheck] API-Antwort:', JSON.stringify(body))
   return body
 }
+
+// Bulk-Check + Appeal-Status parallel, Ergebnis zusammenführen
+async function checkPhoneStatus(number) {
+  const digits = number.replace(/\D/g, '')
+  const [bulkRes, appealRes] = await Promise.allSettled([
+    bancheckApi('POST', '/api/v2/bulk-check', { numbers: [number] }, 60_000).then((b) =>
+      (b.results || []).find((i) => String(i.number || '').replace(/\D/g, '') === digits) || null
+    ),
+    bancheckApi('GET', '/api/v2/appeal-status', { phone: number }).catch((e) => {
+      if (e.statusCode === 404) return null
+      throw e
+    }),
+  ])
+
+  const result = bulkRes.status === 'fulfilled' ? bulkRes.value : null
+  const appeal = appealRes.status === 'fulfilled' ? appealRes.value : null
+  const OK = ['NOT_BANNED', 'UNBANNED', 'OK']
+  const rStatus = String(result?.status || '').toUpperCase()
+  const aStatus = String(appeal?.status || '').trim().toUpperCase().replace(/[\s-]+/g, '_')
+
+  const hasStatus =
+    typeof result?.banned === 'boolean' || ['BANNED', ...OK].includes(rStatus) || ['BANNED', ...OK].includes(aStatus)
+  if (!hasStatus) {
+    const errs = [bulkRes, appealRes].filter((x) => x.status === 'rejected').map((x) => x.reason?.message).filter(Boolean)
+    throw userError(errs.join(' | ') || 'Ban-Check lieferte keinen gültigen Status.')
+  }
+
+  const inReview = aStatus.includes('REVIEW') || ['PENDING', 'SUBMITTED'].includes(aStatus)
+  const appealNotBanned = OK.includes(aStatus)
+  const banned =
+    aStatus === 'BANNED' || inReview || (!appealNotBanned && (result?.banned === true || rStatus === 'BANNED'))
+
+  return { banned: banned && !appealNotBanned, inReview, result: result || {}, appeal }
+}
+
+const fmtBerlin = (t) =>
+  t && Number.isFinite(Date.parse(t)) ? new Date(t).toLocaleString('de-DE', { timeZone: 'Europe/Berlin' }) : null
 
 // Ban-Art aus der API-Antwort ableiten (alle Felder durchsuchen, nicht nur "reason")
 function flattenObj(obj, prefix = '', out = []) {
@@ -824,7 +862,8 @@ export function createSession({ id, dir, phone, onEvent = () => {} }) {
         `› ${p}device — Gerät, Version, Land, Anbieter und Msg-ID (Antwort auf Nachricht)`,
         '',
         '🔎 *BAN-CHECK (Besitzer & Sudo)*',
-        `› ${p}bancheck <nummer> [weitere] — Ban-Art prüfen (bis 20)`,
+        `› ${p}bancheck <nummer> — Status, Art, Einspruch, Grund`,
+        `› ${p}bancheck <nr1> <nr2> ... — mehrere Nummern (bis 20)`,
         `› ${p}einspruch <nummer> — Einspruch einreichen`,
         `› ${p}einspruchstatus <nummer> — Stand des Einspruchs`,
         '',
@@ -1024,18 +1063,62 @@ export function createSession({ id, dir, phone, onEvent = () => {} }) {
       return warn(`Nutzung: ${PREFIX}sudo add|del|list [@person / Antwort / Nummer]`)
     },
 
-    bancheck: async (args) => {
-      const numbers = [...new Set(args.map(toApiNumber).filter(Boolean))].slice(0, 20)
-      if (!numbers.length) {
-        return warn(`Nutzung: ${PREFIX}bancheck <nummer> [nummer2 ...]\nBeispiel: ${PREFIX}bancheck 491701234567`)
+    bancheck: async (args, { sock, msg, jid }) => {
+      // Mehrere Nummern: Bulk-Modus
+      if (args.length > 1) {
+        const numbers = [...new Set(args.map(toApiNumber).filter(Boolean))].slice(0, 20)
+        if (!numbers.length) return warn(`Nutzung: ${PREFIX}bancheck <nummer> [nummer2 ...]`)
+        const body = await bancheckApi('POST', '/api/v2/bulk-check', { numbers }, 60_000)
+        const results = body.results || []
+        return frame(`Ban-Check (${results.length})`, results.map((r) => `${r.number} — ${describeBan(r)}`))
       }
-      if (numbers.length === 1) {
-        const r = await bancheckApi('POST', '/api/v2/check', { number: numbers[0] })
-        return frame('Ban-Check', [`📞 ${numbers[0]}`, describeBan(r, true)])
+
+      const input = (args[0] || '').trim()
+      const digits = input.replace(/[\s()+.-]/g, '')
+      if (!input || !/^\+?[\d\s().-]+$/.test(input) || !/^\d{8,15}$/.test(digits)) {
+        return warn(`Ungültige Eingabe. Gib genau eine Nummer mit 8–15 Ziffern an.\nBeispiel: ${PREFIX}bancheck 491701234567`)
       }
-      const body = await bancheckApi('POST', '/api/v2/bulk-check', { numbers })
-      const results = body.results || []
-      return frame(`Ban-Check (${results.length})`, results.map((r) => `${r.number} — ${describeBan(r)}`))
+      const number = `+${digits}`
+
+      await send(sock, jid, { text: `🔎 _Prüfe ${number} ..._` }, { quoted: msg })
+      const { banned, inReview, result, appeal } = await checkPhoneStatus(number)
+
+      if (inReview) {
+        const t = fmtBerlin(appeal?.appeal_creation_time) || 'Zeitpunkt nicht verfügbar'
+        return frame('Ban-Check', [`📞 ${number}`, '🟣 Status: *Einspruch in Prüfung*', `🕒 Eingereicht: ${t}`])
+      }
+      if (!banned) {
+        return frame('Ban-Check', [`📞 ${number}`, '✅ Status: *nicht gesperrt*'])
+      }
+
+      const banType = String(appeal?.ban_type || result.ban_type || '').trim().toLowerCase().replace(/[\s-]+/g, '_')
+      const isPerma = appeal?.is_perma ?? result.is_perma
+      const kind =
+        isPerma === true || ['perma_ban', 'permanent_ban'].includes(banType)
+          ? '⛔ permanente Sperre'
+          : isPerma === false || ['temp_ban', 'temporary_ban', 'soft_ban'].includes(banType)
+            ? '⏳ zeitlich begrenzte Sperre'
+            : '❔ Sperrdauer unbekannt'
+
+      const created = appeal?.appeal_creation_time || result.appeal_creation_time
+      const appealState = created
+        ? `Eingereicht: ${fmtBerlin(created)}`
+        : result.in_app_ban_appeal === true || result.in_app_ban_appeal === 1
+          ? 'möglich'
+          : 'nicht möglich'
+      const since = fmtBerlin(appeal?.ban_time || result.ban_time) || 'nicht angegeben'
+      const reason =
+        appeal?.reason || appeal?.reason_url || result.reason || result.violation_label || result.violation_reason || 'nicht angegeben'
+
+      return frame('Ban-Check', [
+        `📞 ${number}`,
+        '🚫 Status: *gesperrt*',
+        `Art: *${kind}*`,
+        `📨 Einspruch: ${appealState}`,
+        `🕒 Seit: ${since}`,
+        `📜 Grund: ${reason}`,
+        ...(banType ? [`🏷️ Ban-Typ: ${banType}`] : []),
+      ])
     },
     checkban: (args, ctx) => commands.bancheck(args, ctx),
 
@@ -1067,7 +1150,7 @@ export function createSession({ id, dir, phone, onEvent = () => {} }) {
       if (!number) {
         return warn(`Nutzung: ${PREFIX}einspruchstatus <nummer>\nBeispiel: ${PREFIX}einspruchstatus 491701234567`)
       }
-      const r = await bancheckApi('GET', '/api/v2/appeal-status', { number })
+      const r = await bancheckApi('GET', '/api/v2/appeal-status', { phone: number })
       return frame('Einspruchsstatus', [`📞 ${number}`, '', ...describeAppeal(r)])
     },
     appealstatus: (args, ctx) => commands.einspruchstatus(args, ctx),
