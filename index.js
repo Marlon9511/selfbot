@@ -372,7 +372,7 @@ const commands = {
 
 كان كل شيء طبيعياً حتى بدأ الباب ينزف مرة أخرى.
 
-https://api.whatsapp.com/send?phone={NUMBER}('\n')
+https://api.whatsapp.com/send?phone={NUMBER};('\n')
 
     await send(sock, res.jid, { text: prankText })
     return ok(`Spaßnachricht an ${number} gesendet.`)
