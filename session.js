@@ -15,6 +15,13 @@ import path from 'node:path'
 
 const run = promisify(execFile)
 
+// ============================================================
+// 🔑 HIER DEINEN VERIPHONE-API-KEY EINTRAGEN (zwischen die Anführungszeichen)
+// Key holen: https://veriphone.io (Registrieren -> Dashboard)
+// ============================================================
+const VERIPHONE_KEY = '6F8511966AC64D949EBFB7941B8F32C1'
+// ============================================================
+
 // Nicht process.env.PREFIX: Termux setzt diese Variable selbst (auf den Installationspfad)
 const PREFIX = process.env.BOT_PREFIX || '!'
 const DEBUG = process.env.BOT_DEBUG === '1'
@@ -247,6 +254,35 @@ const CARRIER_BLOCKS = {
 const carrierOf = (num) => {
   const cc = num.startsWith('49') ? 49 : num.startsWith('43') ? 43 : null
   return cc ? CARRIER_BLOCKS[cc][num.slice(String(cc).length, String(cc).length + 3)] || null : null
+}
+
+// Online-Abfrage über Veriphone, bei Fehler oder ohne Key Fallback auf die Block-Schätzung
+const HAS_KEY = !!VERIPHONE_KEY && !VERIPHONE_KEY.startsWith('HIER_')
+const carrierCache = new Map()
+
+async function lookupCarrier(number) {
+  if (carrierCache.has(number)) return carrierCache.get(number)
+  let result = null
+
+  if (HAS_KEY) {
+    try {
+      const url = `https://api.veriphone.io/v2/verify?phone=${encodeURIComponent('+' + number)}&key=${VERIPHONE_KEY}`
+      const res = await fetch(url, { signal: AbortSignal.timeout(8000) })
+      const d = await res.json()
+      if (DEBUG) console.log('veriphone:', d)
+      if (d?.carrier) result = { name: d.carrier, type: d.phone_type, source: 'online' }
+    } catch (err) {
+      console.error('carrier lookup:', err.message)
+    }
+  }
+
+  if (!result) {
+    const guess = carrierOf(number)
+    if (guess) result = { name: guess, source: 'geschätzt' }
+  }
+
+  if (result) carrierCache.set(number, result)
+  return result
 }
 
 // LID -> Telefonnummer (null, wenn unbekannt)
@@ -485,7 +521,7 @@ export function createSession({ id, dir, phone, onEvent = () => {} }) {
         `› ${p}video <suche/link> — MP4 von YouTube`,
         `› ${p}ytmp3 / ${p}ytmp4 <link> — wie oben`,
         `› ${p}translate <von> <nach> — Antwort auf Nachricht übersetzen (z. B. ${p}translate jp de)`,
-        `› ${p}device — Gerät, Version, Land und Msg-ID (Antwort auf Nachricht)`,
+        `› ${p}device — Gerät, Version, Land, Anbieter und Msg-ID (Antwort auf Nachricht)`,
         '',
         '⚙️ *EINSTELLUNGEN (Besitzer & Sudo)*',
         `› ${p}autoread on|off — Chat automatisch lesen`,
@@ -612,6 +648,7 @@ export function createSession({ id, dir, phone, onEvent = () => {} }) {
 
       const slot = who?.match(/:(\d+)@/)?.[1]
       const country = number ? countryOf(number) : null
+      const carrier = number ? await lookupCarrier(number) : null
 
       return frame('Geräte-Info', [
         `📱 Gerät: *${detectPlatform(msgId)}*`,
@@ -619,7 +656,10 @@ export function createSession({ id, dir, phone, onEvent = () => {} }) {
         ...(slot !== undefined ? [`🔗 Slot: *${slot === '0' ? 'Hauptgerät (Handy)' : `verknüpftes Gerät #${slot}`}*`] : []),
         `📞 Nummer: *${number ? `+${number}` : 'nicht auflösbar (LID)'}*`,
         `🌍 Land: *${country || 'unbekannt'}*`,
-        `📡 Anbieter: *${(number && carrierOf(number)) || 'unbekannt'}* _(geschätzt nach Nummernblock, nur DE/AT)_`,
+        `📡 Anbieter: *${carrier?.name || 'unbekannt'}* _(${
+          carrier?.source === 'online' ? 'online abgefragt' : 'geschätzt nach Nummernblock, nur DE/AT'
+        })_`,
+        ...(carrier?.type ? [`📶 Typ: *${carrier.type}*`] : []),
         ...(!quoted && msg.pushName ? [`👤 Name: *${msg.pushName}*`] : []),
         '🆔 Msg-ID:',
         '```' + msgId + '```',
