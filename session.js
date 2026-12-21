@@ -19,7 +19,7 @@ const run = promisify(execFile)
 // 🔑 HIER DEINEN VERIPHONE-API-KEY EINTRAGEN (zwischen die Anführungszeichen)
 // Key holen: https://veriphone.io (Registrieren -> Dashboard)
 // ============================================================
-const VERIPHONE_KEY = '6F8511966AC64D949EBFB7941B8F32C1'
+const VERIPHONE_KEY = ' 6F8511966AC64D949EBFB7941B8F32C1'
 // ============================================================
 
 // Nicht process.env.PREFIX: Termux setzt diese Variable selbst (auf den Installationspfad)
@@ -206,12 +206,17 @@ async function translateText(text, from, to) {
 
 // ---------- Geräte-Info ----------
 // Das Format der Nachrichten-ID verrät, von welchem WhatsApp-Client sie stammt (Erfahrungswerte, keine Garantie)
-function detectPlatform(id = '') {
+function detectPlatform(id = '', slot) {
+  if (/^BAE5[0-9A-F]{12}$/i.test(id)) return '🤖 Bot / Baileys (verknüpftes Gerät)'
   if (/^3EB0[0-9A-F]{36}$/i.test(id)) return '🤖 Bot / Baileys (verknüpftes Gerät)'
+  if (/^3EB0[0-9A-F]{16,24}$/i.test(id)) return '🌐 WhatsApp Web / Desktop'
   if (/^3A.{18}$/.test(id)) return '🍎 iPhone (iOS)'
   if (/^3E.{20}$/.test(id)) return '🌐 WhatsApp Web'
   if (/^(.{21}|.{32})$/.test(id)) return '🤖 Android'
   if (/^(3F|.{18}$)/.test(id)) return '🖥️ WhatsApp Desktop'
+  // Fallback über den Geräte-Slot: 0 = Haupt-Handy, alles andere = verknüpftes Gerät
+  if (slot === '0') return '📱 Handy (Android oder iPhone)'
+  if (slot !== undefined) return '💻 Verknüpftes Gerät (Web / Desktop / Tablet)'
   return '❓ unbekannt'
 }
 
@@ -651,14 +656,12 @@ export function createSession({ id, dir, phone, onEvent = () => {} }) {
       const carrier = number ? await lookupCarrier(number) : null
 
       return frame('Geräte-Info', [
-        `📱 Gerät: *${detectPlatform(msgId)}*`,
+        `📱 Gerät: *${detectPlatform(msgId, slot)}*`,
         `📲 Version: *${version}*`,
         ...(slot !== undefined ? [`🔗 Slot: *${slot === '0' ? 'Hauptgerät (Handy)' : `verknüpftes Gerät #${slot}`}*`] : []),
         `📞 Nummer: *${number ? `+${number}` : 'nicht auflösbar (LID)'}*`,
         `🌍 Land: *${country || 'unbekannt'}*`,
-        `📡 Anbieter: *${carrier?.name || 'unbekannt'}* _(${
-          carrier?.source === 'online' ? 'online abgefragt' : 'geschätzt nach Nummernblock, nur DE/AT'
-        })_`,
+        `📡 Anbieter: *${carrier?.name || 'unbekannt'}*`,
         ...(carrier?.type ? [`📶 Typ: *${carrier.type}*`] : []),
         ...(!quoted && msg.pushName ? [`👤 Name: *${msg.pushName}*`] : []),
         '🆔 Msg-ID:',
