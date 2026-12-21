@@ -19,10 +19,10 @@ const run = promisify(execFile)
 // 🔑 HIER DEINEN VERIPHONE-API-KEY EINTRAGEN (zwischen die Anführungszeichen)
 // Key holen: https://veriphone.io (Registrieren -> Dashboard)
 // ============================================================
-const VERIPHONE_KEY = '6F8511966AC64D949EBFB7941B8F32C1'
+const VERIPHONE_KEY = 'HIER_DEIN_KEY_EINTRAGEN'
 
 // 🔑 Key für Ban-Check und Einspruch (baron0.com)
-const BANCHECK_KEY = 'bk_v1_LEQw72qWid0k6g11t232I-Ga6qcTX6OugSk0OnAeuGc-TNgZ7R68TjBrvGq0WIFYEqsxE0zPIPIIRaj9xgOmV_XHmU8NBJBMilMFSLpQclHt3gsHZK3x72dII4mk9lpNfZZByY7vLd95eOdRaBhxVVNe42Wn5donWCUt7wYBeisDZLEzqmp38G62Zg9wTOpVyY_Urlz6H5fgaSVkEPHsdkhvhcEjd2clgDwzgzFwqIrLSdiBYHTdgjwSFpr33dU244H2yThWlPt962raD3jCHAn8c9cAtJDpEFmu9wGxUbZtr5uAecZ6RHECWGkdvQyA20n0eJxRiioHE67bYIh5wTVOt_mfxUMRgqJTprocFNjTAPsF6JrmrlleoJj74P_HJwXD_WBBRCNTLKf6JZwGluNGJU1ipPgHpYJ2PJOlPZ0uOm2D646XmhJB5ImgO_rXACrvudJCB3yXPAY60qS16ha-0e_5bU_eeNNUAuwcP6ztAkVEusd6B_txP-vA_RfkLC-P7rcKHKwxWZt0lLGtV_GwKRV53RL_lz7fUwFE9-_SN2hdOpotVgQny1s7Z5KeTT1WAnhN3aVaAw'
+const BANCHECK_KEY = 'HIER_DEIN_BANCHECK_KEY_EINTRAGEN'
 // ============================================================
 
 // Nicht process.env.PREFIX: Termux setzt diese Variable selbst (auf den Installationspfad)
@@ -302,7 +302,8 @@ const BANCHECK_API_BASE = 'https://baron0.com'
 const APPEAL_FIELD = 'message'
 // Kurzer, sachlicher Text. {NUMBER} wird durch die Nummer ersetzt.
 const APPEAL_TEXT =
-  'Hallo WhatsApp-Supportteam, meine Nummer wurde versehentlich gesperrt. Ich habe vergessen, die Funktion „Wer kann mich zu Gruppen hinzufügen“ zu deaktivieren und sie nur auf meine Kontakte zu beschränken. Dann haben mich anonyme Personen zu Gruppen hinzugefügt und mich zum Moderator gemacht, ohne dass ich das wollte oder sogar ohne meine Zustimmung zum Hinzufügen  Ich habe mich in diese Gruppen aufgenommen, und diese anonymen Personen haben Pornobilder und Pornovideos gepostet. Danach haben sie die Gruppen gemeldet, bis WhatsApp meine digitalen Nummern ohne meine Zustimmung aus dem Dienst verbannt hat. Anonymous verwendet gefälschte Nummern, die nicht echt sind, wie SIM-Karten. Das bitten wir Sie  Ich verstehe, was passiert ist, denn ich wollte nie zu diesen Pornogruppen hinzugefügt werden. Bitte entsperren Sie meine Nummer von WhatsApp, damit ich die Funktion „Wer kann mich zu Gruppen hinzufügen“ aktivieren und sie nur zu meinen Kontakten machen und auch WhatsApp verwenden und mit meiner Familie kommunizieren können. Ein Mann  hatte mir mit einem Verbot gedroht und dieses wurde offenbar umgesetzt.  Sie können eine Nachricht mit einem modifizierten WhatsApp per Fake-Chat schreiben und melden.  Ich habe das auf YouTube gefunden und ich denke, dass viele Leute das auch umsetzen... Bitte entsperren Sie mein Konto ;)Meine Nummer ist: {NUMBER}'
+  'Hello WhatsApp Support, my number {NUMBER} was banned. I believe this is a mistake and I did not knowingly ' +
+  'violate the Terms of Service. Please review my account and restore access. Thank you.'
 
 // Pro Nummer nur ein Einspruch pro Stunde (kein Dauerfeuer)
 const APPEAL_COOLDOWN_MS = 60 * 60_000
@@ -585,6 +586,9 @@ async function resolvePn(sock, jid) {
   }
 }
 
+// Per Befehl (!newsession) gestartete Sessions: id -> Session
+const liveSessions = new Map()
+
 /**
  * Eine WhatsApp-Session. Jede Session hat eigene Anmeldedaten, Sudo-Liste und Einstellungen.
  * Besitzer der Session ist die verknüpfte Nummer selbst.
@@ -597,6 +601,8 @@ async function resolvePn(sock, jid) {
  */
 export function createSession({ id, dir, phone, onEvent = () => {} }) {
   const authDir = path.join(dir, 'auth')
+  // Neue Sessions landen neben dieser (gleicher Oberordner), oder in SESSIONS_DIR
+  const SESSIONS_DIR = process.env.SESSIONS_DIR || path.dirname(dir)
   const sudoFile = path.join(dir, 'sudo.json')
   const settingsFile = path.join(dir, 'settings.json')
   mkdirSync(dir, { recursive: true })
@@ -797,7 +803,7 @@ export function createSession({ id, dir, phone, onEvent = () => {} }) {
   const GROUP_ONLY = new Set(Object.keys(groupCommands))
 
   // Leer = Besitzer UND Sudo dürfen alles. Hier Befehle eintragen, die nur der Besitzer darf.
-  const OWNER_ONLY = new Set([])
+  const OWNER_ONLY = new Set(['newsession', 'addsession', 'sessions', 'delsession'])
 
   // Das dürfen Fremde im öffentlichen Modus
   const PUBLIC_ALLOWED = new Set(['help', 'ping', 'time', 'echo', 'play', 'video', 'ytmp3', 'ytmp4', 'translate', 'tr', 'groupinfo', 'getpp', 'getgpp'])
@@ -905,6 +911,8 @@ export function createSession({ id, dir, phone, onEvent = () => {} }) {
         `› ${p}lock / ${p}unlock — Schreibrechte`,
         `› ${p}setname / ${p}setdesc — Name / Beschreibung`,
         `› ${p}sudo add|del|list — Verbündete mit Vollzugriff`,
+        `› ${p}newsession qr|<nummer> — neue Session (QR-Code / Kopplungscode, nur Besitzer)`,
+        `› ${p}sessions / ${p}delsession <id> — Sessions anzeigen / löschen`,
         LINE,
         '🖤 _Link Start!_',
       ].join('\n')
@@ -1076,6 +1084,111 @@ export function createSession({ id, dir, phone, onEvent = () => {} }) {
         { image: { url }, caption: frame('Profilbild', [`👤 @${bare(target)}`]), mentions: [target] },
         { quoted: msg }
       )
+    },
+
+    // !newsession qr | !newsession <nummer>  (nur Besitzer)
+    newsession: async (args, { sock, msg, jid }) => {
+      const mode = (args[0] || '').toLowerCase()
+      const byQr = mode === 'qr'
+      const digits = String(args[0] || '').replace(/\D/g, '')
+      if (!byQr && (digits.length < 8 || digits.length > 15)) {
+        return warn(
+          `Nutzung:\n${PREFIX}newsession qr — Anmeldung per QR-Code\n${PREFIX}newsession 491701234567 — Anmeldung per Kopplungscode`
+        )
+      }
+
+      const newId = byQr ? `qr-${Date.now().toString(36)}` : `s-${digits}`
+      const newDir = path.join(SESSIONS_DIR, newId)
+      if (liveSessions.has(newId) || existsSync(path.join(newDir, 'auth', 'creds.json'))) {
+        return warn(`Für diese Nummer gibt es schon eine Session (${newId}).`)
+      }
+
+      let lastQr = null
+      const cleanup = async () => {
+        liveSessions.delete(newId)
+        await rm(newDir, { recursive: true, force: true }).catch(() => {})
+      }
+
+      const child = createSession({
+        id: newId,
+        dir: newDir,
+        phone: byQr ? undefined : digits,
+        onEvent: async (type, data) => {
+          try {
+            if (type === 'qr') {
+              const QRCode = (await import('qrcode')).default
+              const png = await QRCode.toBuffer(data.qr, { scale: 8, margin: 2 })
+              if (lastQr) await deleteQuietly(sock, jid, lastQr)
+              const sent = await send(sock, jid, {
+                image: png,
+                caption: frame('Neue Session', [
+                  '📷 WhatsApp → Verknüpfte Geräte → Gerät hinzufügen',
+                  '_Der QR-Code wird automatisch erneuert, bis du ihn scannst._',
+                ]),
+              })
+              lastQr = sent?.key || null
+            } else if (type === 'pairing') {
+              await send(sock, jid, {
+                text: frame('Kopplungscode', [
+                  `🔑 *${data.code}*`,
+                  `📞 +${digits}`,
+                  '',
+                  'WhatsApp → Verknüpfte Geräte → Gerät hinzufügen → "Stattdessen mit Telefonnummer verknüpfen"',
+                  '_Der Code gilt 3 Minuten._',
+                ]),
+              })
+            } else if (type === 'open') {
+              if (lastQr) await deleteQuietly(sock, jid, lastQr)
+              await send(sock, jid, { text: frame('Link Start!', [`✅ Session *${newId}* verbunden als +${data.number}`]) })
+            } else if (type === 'pair-failed') {
+              await cleanup()
+              await send(sock, jid, { text: warn(`Kopplung für ${newId} nicht abgeschlossen. Starte sie neu mit ${PREFIX}newsession.`) })
+            } else if (type === 'logout') {
+              await cleanup()
+              await send(sock, jid, { text: warn(`Session ${newId} wurde in WhatsApp abgemeldet und entfernt.`) })
+            }
+          } catch (err) {
+            console.error(`[${newId}] onEvent ${type}:`, err.message)
+            if (err.code === 'ERR_MODULE_NOT_FOUND') {
+              child.stop()
+              await cleanup()
+              await send(sock, jid, { text: warn('Für QR-Codes fehlt das Paket "qrcode". Installiere es mit: npm i qrcode') }).catch(() => {})
+            }
+          }
+        },
+      })
+
+      liveSessions.set(newId, child)
+      child.start().catch(async (err) => {
+        console.error(`[${newId}] Start fehlgeschlagen:`, err)
+        child.stop()
+        await cleanup()
+        await send(sock, jid, { text: warn(`Session ${newId} konnte nicht gestartet werden.`) }).catch(() => {})
+      })
+
+      return frame('Neue Session', [
+        `🆔 ${newId}`,
+        byQr ? '📷 Der QR-Code kommt gleich.' : `🔑 Der Kopplungscode für +${digits} kommt gleich.`,
+      ])
+    },
+    addsession: (args, ctx) => commands.newsession(args, ctx),
+
+    sessions: () => {
+      if (!liveSessions.size) return frame('Sessions', ['Keine per Befehl erstellten Sessions aktiv.'])
+      return frame(
+        'Sessions',
+        [...liveSessions.values()].map((x) => `🗡️ ${x.id} — ${x.status}${x.number ? ` — +${x.number}` : ''}`)
+      )
+    },
+
+    delsession: async (args) => {
+      const sid = args[0]
+      const x = liveSessions.get(sid)
+      if (!x) return warn(`Unbekannte Session. ${PREFIX}sessions zeigt die Liste.`)
+      await x.logout()
+      liveSessions.delete(sid)
+      await rm(path.join(SESSIONS_DIR, sid), { recursive: true, force: true })
+      return ok(`Session ${sid} abgemeldet und gelöscht.`)
     },
 
     sudo: async (args, { sock, msg }) => {
@@ -1362,6 +1475,20 @@ export function createSession({ id, dir, phone, onEvent = () => {} }) {
     s.ev.on('creds.update', saveCreds)
 
     s.ev.on('connection.update', async ({ connection, lastDisconnect, qr }) => {
+      // Kein Kopplungscode gewünscht (keine Nummer): QR-Code weiterreichen
+      if (qr && !state.creds.me && !phone) {
+        if (status !== 'pairing') {
+          status = 'pairing'
+          pairTimer = setTimeout(() => {
+            if (!state.creds.me && !stopped) {
+              stop()
+              onEvent('pair-failed', {})
+            }
+          }, PAIR_TIMEOUT_MS)
+        }
+        onEvent('qr', { qr })
+      }
+
       // Noch nicht verknüpft: statt QR-Code einen Kopplungscode anfordern
       if (qr && !state.creds.me && phone && !pairingRequested) {
         pairingRequested = true
