@@ -4,6 +4,15 @@ import path from 'node:path'
 import { createSession } from './session.js'
 import { startTelegram } from './telegram.js'
 
+// ---------- Konfiguration (hier fest eintragen) ----------
+const CONFIG = {
+  TELEGRAM_TOKEN: '9216583507:AAEew6GbkA8nw4ZTiHVIFvUKL6g3MEnXcps', // 
+  ADMIN_ID: '', // deine Telegram-ID (zeigt dir der Bot mit /help)
+  ALLOWED: [], // optional: nur diese Telegram-IDs dürfen den Bot nutzen, z. B. ['123456789']. Leer = alle
+  MAX_PER_USER: 1, // Sessions pro Nutzer (Admin: unbegrenzt)
+  MAX_TOTAL: 10, // Sessions insgesamt
+}
+
 const PREFIX = process.env.BOT_PREFIX || '!'
 const ROOT = 'sessions'
 const META_FILE = path.join(ROOT, 'index.json')
@@ -99,18 +108,18 @@ const manager = {
 }
 
 // ---------- Start ----------
-const token = process.env.TELEGRAM_TOKEN
-if (token) {
+const token = CONFIG.TELEGRAM_TOKEN
+if (token && !token.startsWith('HIER_')) {
   telegram = startTelegram({
     token,
-    adminId: process.env.TELEGRAM_ADMIN_ID,
-    allowed: (process.env.TELEGRAM_ALLOWED || '').split(',').map((s) => s.trim()).filter(Boolean),
-    maxPerUser: Number(process.env.MAX_SESSIONS_PER_USER) || 1,
-    maxTotal: Number(process.env.MAX_SESSIONS) || 10,
+    adminId: String(CONFIG.ADMIN_ID || ''),
+    allowed: CONFIG.ALLOWED.map(String),
+    maxPerUser: CONFIG.MAX_PER_USER,
+    maxTotal: CONFIG.MAX_TOTAL,
     manager,
   })
 } else {
-  console.log('⚠️ Kein TELEGRAM_TOKEN gesetzt: Telegram-Steuerung aus, nur gespeicherte Sessions laufen.')
+  console.log('⚠️ Kein Telegram-Token in CONFIG eingetragen: Telegram-Steuerung aus, nur gespeicherte Sessions laufen.')
 }
 
 for (const entry of meta) launch(entry)
