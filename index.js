@@ -7,7 +7,7 @@ import { startTelegram } from './telegram.js'
 // ---------- Konfiguration (hier fest eintragen) ----------
 const CONFIG = {
   TELEGRAM_TOKEN: '9216583507:AAEew6GbkA8nw4ZTiHVIFvUKL6g3MEnXcps', // 
-  ADMIN_ID: '', // deine Telegram-ID (zeigt dir der Bot mit /help)
+  ADMIN_ID: '8598584607', // deine Telegram-ID (zeigt dir der Bot mit /help)
   ALLOWED: [], // optional: nur diese Telegram-IDs dürfen den Bot nutzen, z. B. ['123456789']. Leer = alle
   MAX_PER_USER: 1, // Sessions pro Nutzer (Admin: unbegrenzt)
   MAX_TOTAL: 10, // Sessions insgesamt
