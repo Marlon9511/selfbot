@@ -19,10 +19,10 @@ const run = promisify(execFile)
 // 🔑 HIER DEINEN VERIPHONE-API-KEY EINTRAGEN (zwischen die Anführungszeichen)
 // Key holen: https://veriphone.io (Registrieren -> Dashboard)
 // ============================================================
-const VERIPHONE_KEY = 'HIER_DEIN_KEY_EINTRAGEN'
+const VERIPHONE_KEY = '6F8511966AC64D949EBFB7941B8F32C1'
 
 // 🔑 Key für Ban-Check und Einspruch (baron0.com)
-const BANCHECK_KEY = 'HIER_DEIN_BANCHECK_KEY_EINTRAGEN'
+const BANCHECK_KEY = 'bk_v1_LEQw72qWid0k6g11t232I-Ga6qcTX6OugSk0OnAeuGc-TNgZ7R68TjBrvGq0WIFYEqsxE0zPIPIIRaj9xgOmV_XHmU8NBJBMilMFSLpQclHt3gsHZK3x72dII4mk9lpNfZZByY7vLd95eOdRaBhxVVNe42Wn5donWCUt7wYBeisDZLEzqmp38G62Zg9wTOpVyY_Urlz6H5fgaSVkEPHsdkhvhcEjd2clgDwzgzFwqIrLSdiBYHTdgjwSFpr33dU244H2yThWlPt962raD3jCHAn8c9cAtJDpEFmu9wGxUbZtr5uAecZ6RHECWGkdvQyA20n0eJxRiioHE67bYIh5wTVOt_mfxUMRgqJTprocFNjTAPsF6JrmrlleoJj74P_HJwXD_WBBRCNTLKf6JZwGluNGJU1ipPgHpYJ2PJOlPZ0uOm2D646XmhJB5ImgO_rXACrvudJCB3yXPAY60qS16ha-0e_5bU_eeNNUAuwcP6ztAkVEusd6B_txP-vA_RfkLC-P7rcKHKwxWZt0lLGtV_GwKRV53RL_lz7fUwFE9-_SN2hdOpotVgQny1s7Z5KeTT1WAnhN3aVaAw'
 // ============================================================
 
 // Nicht process.env.PREFIX: Termux setzt diese Variable selbst (auf den Installationspfad)
@@ -304,8 +304,7 @@ const BANCHECK_API_BASE = 'https://baron0.com'
 const APPEAL_FIELD = 'message'
 // Kurzer, sachlicher Text. {NUMBER} wird durch die Nummer ersetzt.
 const APPEAL_TEXT =
-  'Hello WhatsApp Support, my number {NUMBER} was banned. I believe this is a mistake and I did not knowingly ' +
-  'violate the Terms of Service. Please review my account and restore access. Thank you.'
+  'Hallo WhatsApp-Supportteam, meine Nummer wurde versehentlich gesperrt. Ich habe vergessen, die Funktion „Wer kann mich zu Gruppen hinzufügen“ zu deaktivieren und sie nur auf meine Kontakte zu beschränken. Dann haben mich anonyme Personen zu Gruppen hinzugefügt und mich zum Moderator gemacht, ohne dass ich das wollte oder sogar ohne meine Zustimmung zum Hinzufügen  Ich habe mich in diese Gruppen aufgenommen, und diese anonymen Personen haben Pornobilder und Pornovideos gepostet. Danach haben sie die Gruppen gemeldet, bis WhatsApp meine digitalen Nummern ohne meine Zustimmung aus dem Dienst verbannt hat. Anonymous verwendet gefälschte Nummern, die nicht echt sind, wie SIM-Karten. Das bitten wir Sie  Ich verstehe, was passiert ist, denn ich wollte nie zu diesen Pornogruppen hinzugefügt werden. Bitte entsperren Sie meine Nummer von WhatsApp, damit ich die Funktion „Wer kann mich zu Gruppen hinzufügen“ aktivieren und sie nur zu meinen Kontakten machen und auch WhatsApp verwenden und mit meiner Familie kommunizieren können. Ein Mann  hatte mir mit einem Verbot gedroht und dieses wurde offenbar umgesetzt.  Sie können eine Nachricht mit einem modifizierten WhatsApp per Fake-Chat schreiben und melden.  Ich habe das auf YouTube gefunden und ich denke, dass viele Leute das auch umsetzen... Bitte entsperren Sie mein Konto ;)Meine Nummer ist: {NUMBER}'
 
 // Pro Nummer nur ein Einspruch pro Stunde (kein Dauerfeuer)
 const APPEAL_COOLDOWN_MS = 60 * 60_000
