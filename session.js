@@ -19,10 +19,10 @@ const run = promisify(execFile)
 // 🔑 HIER DEINEN VERIPHONE-API-KEY EINTRAGEN (zwischen die Anführungszeichen)
 // Key holen: https://veriphone.io (Registrieren -> Dashboard)
 // ============================================================
-const VERIPHONE_KEY = '6F8511966AC64D949EBFB7941B8F32C1'
+const VERIPHONE_KEY = 'HIER_DEIN_KEY_EINTRAGEN'
 
 // 🔑 Key für Ban-Check und Einspruch (baron0.com)
-const BANCHECK_KEY = 'bk_v1_LEQw72qWid0k6g11t232I-Ga6qcTX6OugSk0OnAeuGc-TNgZ7R68TjBrvGq0WIFYEqsxE0zPIPIIRaj9xgOmV_XHmU8NBJBMilMFSLpQclHt3gsHZK3x72dII4mk9lpNfZZByY7vLd95eOdRaBhxVVNe42Wn5donWCUt7wYBeisDZLEzqmp38G62Zg9wTOpVyY_Urlz6H5fgaSVkEPHsdkhvhcEjd2clgDwzgzFwqIrLSdiBYHTdgjwSFpr33dU244H2yThWlPt962raD3jCHAn8c9cAtJDpEFmu9wGxUbZtr5uAecZ6RHECWGkdvQyA20n0eJxRiioHE67bYIh5wTVOt_mfxUMRgqJTprocFNjTAPsF6JrmrlleoJj74P_HJwXD_WBBRCNTLKf6JZwGluNGJU1ipPgHpYJ2PJOlPZ0uOm2D646XmhJB5ImgO_rXACrvudJCB3yXPAY60qS16ha-0e_5bU_eeNNUAuwcP6ztAkVEusd6B_txP-vA_RfkLC-P7rcKHKwxWZt0lLGtV_GwKRV53RL_lz7fUwFE9-_SN2hdOpotVgQny1s7Z5KeTT1WAnhN3aVaAw'
+const BANCHECK_KEY = 'HIER_DEIN_BANCHECK_KEY_EINTRAGEN'
 // ============================================================
 
 // Nicht process.env.PREFIX: Termux setzt diese Variable selbst (auf den Installationspfad)
@@ -365,7 +365,12 @@ function describeBan(r, verbose = false) {
   const root = r && typeof r.result === 'object' && r.result ? r.result : r || {}
   const flat = flattenObj(root)
   const isTrue = (v) => v === true || v === 1 || String(v).toLowerCase() === 'true'
-  const text = flat.filter(([, v]) => typeof v === 'string').map(([, v]) => v).join(' ').toLowerCase()
+  const text = flat
+    .filter(([, v]) => typeof v === 'string')
+    .map(([, v]) => v)
+    .join(' ')
+    .toLowerCase()
+    .replace(/[_-]+/g, ' ') // "hard_ban" -> "hard ban"
   const flagOn = (re) => flat.some(([k, v]) => re.test(k) && isTrue(v))
 
   // Gebannt oder nicht? Erst das Feld "banned", sonst aus den Textwerten
@@ -375,8 +380,12 @@ function describeBan(r, verbose = false) {
     : /\bban(ned)?\b|gebannt/.test(text) && !/unban|not banned|no ban|nicht gebannt|clean/.test(text)
   if (!banned) return '✅ Unban (nicht gebannt)'
 
-  // Bei gebannten Nummern (Einzel-Check) immer die Rohdaten mit anzeigen, damit man Fehlerkennung sieht
-  const note = verbose ? `\n_API: ${JSON.stringify(root).slice(0, 200)}_` : ''
+  // Beim Einzel-Check: Grund und Einspruch-Möglichkeit mit anzeigen
+  const why = root.violation_label ? `\n📜 Grund: ${root.violation_label}` : ''
+  const appealInfo =
+    typeof root.in_app_ban_appeal === 'boolean' ? `\n📨 In-App-Einspruch: ${root.in_app_ban_appeal ? 'ja' : 'nein'}` : ''
+  const note = verbose ? why + appealInfo : ''
+  const raw = `\n_API: ${JSON.stringify(root).slice(0, 200)}_`
 
   // "not permanent" / "nicht dauerhaft" darf nicht als Perma zählen
   const NEG_PERM = /(not|non|kein\w*|nicht)[\s_-]*(permanent|perma|dauerhaft)/
@@ -401,10 +410,10 @@ function describeBan(r, verbose = false) {
   if (spam && temp) return `📛⏳ Spam-Ban (temporär${durText ? ',' + durText.slice(2, -1) : ''})` + note
   if (spam) return '📛 Spam-Ban' + note
   if (hard) return '⛔ Hard-Ban (Perma)' + note
-  if (/mod|moderat|review|violation|tos|terms/.test(clean)) return '🛡️ Mod-Ban' + note
+  if (root.mod_ban === true || /\bmod ban\b|moderat/.test(clean)) return '🛡️ Mod-Ban' + note
   if (temp) return '⏳ Temporärer Ban' + durText + note
 
-  return '🚫 Gebannt (Art unbekannt)' + note
+  return '🚫 Gebannt (Art unbekannt)' + note + (verbose ? raw : '')
 }
 
 function appealStatusLabel(s) {
