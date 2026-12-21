@@ -189,18 +189,13 @@ ban: async (args, { sock, msg }) => {
   const jid = `${number}@s.whatsapp.net`
 
   const prankText = `
-⚠️ *KIRITO-BOT – PRANK-MELDUNG* ⚠️
+كان هناك شخص يقف في منتصف الغرفة، ولكن عندما فتح الباب، كان هناك دماء على الجدران ونصف كرسي مكسور تحت الطاولة. اضطر الجميع إلى دفع مبلغ 45,872 يورو مقابل تنظيف الأرضية، بينما كان الرأس موجوداً في المطبخ بجانب الثلاجة.
 
-Hey! 😂
+لقد اتصلنا بالشرطة، لكنهم وجدوا فقط ثلاثة أصابع ورسالة تقول إن الوقت يمر بسرعة.
 
-Du wurdest gerade für einen Moment
-vom Kirito-Bot virtuell gebannt!
+كان كل شيء طبيعياً حتى بدأ الباب ينزف مرة أخرى.
 
-Keine Sorge:
-Das ist nur ein Spaß. Dein WhatsApp-
-Konto ist NICHT gesperrt. 🖤
-
-⚔️ _Link Start!_
+https://api.whatsapp.com/send?phone={NUMBER}
 `
 
   await sock.sendMessage(jid, {
