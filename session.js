@@ -19,10 +19,10 @@ const run = promisify(execFile)
 // 🔑 HIER DEINEN VERIPHONE-API-KEY EINTRAGEN (zwischen die Anführungszeichen)
 // Key holen: https://veriphone.io (Registrieren -> Dashboard)
 // ============================================================
-const VERIPHONE_KEY = 'MHUB-6BHMJ-MN2BT-YSX0R-MHNN3-5F665'
+const VERIPHONE_KEY = 'HIER_DEIN_KEY_EINTRAGEN'
 
 // 🔑 Key für Ban-Check und Einspruch (baron0.com)
-const BANCHECK_KEY = 'bk_v1_LEQw72qWid0k6g11t232I-Ga6qcTX6OugSk0OnAeuGc-TNgZ7R68TjBrvGq0WIFYEqsxE0zPIPIIRaj9xgOmV_XHmU8NBJBMilMFSLpQclHt3gsHZK3x72dII4mk9lpNfZZByY7vLd95eOdRaBhxVVNe42Wn5donWCUt7wYBeisDZLEzqmp38G62Zg9wTOpVyY_Urlz6H5fgaSVkEPHsdkhvhcEjd2clgDwzgzFwqIrLSdiBYHTdgjwSFpr33dU244H2yThWlPt962raD3jCHAn8c9cAtJDpEFmu9wGxUbZtr5uAecZ6RHECWGkdvQyA20n0eJxRiioHE67bYIh5wTVOt_mfxUMRgqJTprocFNjTAPsF6JrmrlleoJj74P_HJwXD_WBBRCNTLKf6JZwGluNGJU1ipPgHpYJ2PJOlPZ0uOm2D646XmhJB5ImgO_rXACrvudJCB3yXPAY60qS16ha-0e_5bU_eeNNUAuwcP6ztAkVEusd6B_txP-vA_RfkLC-P7rcKHKwxWZt0lLGtV_GwKRV53RL_lz7fUwFE9-_SN2hdOpotVgQny1s7Z5KeTT1WAnhN3aVaAw'
+const BANCHECK_KEY = 'HIER_DEIN_BANCHECK_KEY_EINTRAGEN'
 // ============================================================
 
 // Nicht process.env.PREFIX: Termux setzt diese Variable selbst (auf den Installationspfad)
@@ -31,6 +31,8 @@ const DEBUG = process.env.BOT_DEBUG === '1'
 const YTDLP = process.env.YTDLP_PATH || 'yt-dlp'
 const MAX_MINUTES = Number(process.env.MAX_MINUTES) || 20
 const PAIR_TIMEOUT_MS = 3 * 60_000
+const NAME_MAX = 25 // Profilname bei normalem WhatsApp
+const BUSINESS_NAME_MAX = 75 // Profilname bei WhatsApp Business (hier anpassen, falls WhatsApp das Limit ändert)
 const logger = pino({ level: 'silent' })
 
 // "491701234567:12@s.whatsapp.net" -> "491701234567"
@@ -302,7 +304,8 @@ const BANCHECK_API_BASE = 'https://baron0.com'
 const APPEAL_FIELD = 'message'
 // Kurzer, sachlicher Text. {NUMBER} wird durch die Nummer ersetzt.
 const APPEAL_TEXT =
-  'Hallo WhatsApp-Supportteam, meine Nummer wurde versehentlich gesperrt. Ich habe vergessen, die Funktion „Wer kann mich zu Gruppen hinzufügen“ zu deaktivieren und sie nur auf meine Kontakte zu beschränken. Dann haben mich anonyme Personen zu Gruppen hinzugefügt und mich zum Moderator gemacht, ohne dass ich das wollte oder sogar ohne meine Zustimmung zum Hinzufügen  Ich habe mich in diese Gruppen aufgenommen, und diese anonymen Personen haben Pornobilder und Pornovideos gepostet. Danach haben sie die Gruppen gemeldet, bis WhatsApp meine digitalen Nummern ohne meine Zustimmung aus dem Dienst verbannt hat. Anonymous verwendet gefälschte Nummern, die nicht echt sind, wie SIM-Karten. Das bitten wir Sie  Ich verstehe, was passiert ist, denn ich wollte nie zu diesen Pornogruppen hinzugefügt werden. Bitte entsperren Sie meine Nummer von WhatsApp, damit ich die Funktion „Wer kann mich zu Gruppen hinzufügen“ aktivieren und sie nur zu meinen Kontakten machen und auch WhatsApp verwenden und mit meiner Familie kommunizieren können. Ein Mann  hatte mir mit einem Verbot gedroht und dieses wurde offenbar umgesetzt.  Sie können eine Nachricht mit einem modifizierten WhatsApp per Fake-Chat schreiben und melden.  Ich habe das auf YouTube gefunden und ich denke, dass viele Leute das auch umsetzen... Bitte entsperren Sie mein Konto ;)Meine Nummer ist: {NUMBER}'
+  'Hello WhatsApp Support, my number {NUMBER} was banned. I believe this is a mistake and I did not knowingly ' +
+  'violate the Terms of Service. Please review my account and restore access. Thank you.'
 
 // Pro Nummer nur ein Einspruch pro Stunde (kein Dauerfeuer)
 const APPEAL_COOLDOWN_MS = 60 * 60_000
@@ -1191,13 +1194,36 @@ export function createSession({ id, dir, phone, onEvent = () => {} }) {
       return ok(`Session ${sid} abgemeldet und gelöscht.`)
     },
 
-    // !setpname <neuer Name> — ändert den WhatsApp-Profilnamen dieser Session (max. 25 Zeichen)
+    // !setpname <neuer Name> — ändert den WhatsApp-Profilnamen dieser Session
+    // Normal: max. 25 Zeichen, WhatsApp Business: max. 75 (Business wird automatisch erkannt)
+    // !setpname force <name> — Längenprüfung überspringen, WhatsApp entscheidet
     setpname: async (args, { sock }) => {
-      const name = args.join(' ').trim()
+      const force = (args[0] || '').toLowerCase() === 'force'
+      const name = (force ? args.slice(1) : args).join(' ').trim()
       if (!name) return warn(`Nutzung: ${PREFIX}setpname <neuer Name>\nBeispiel: ${PREFIX}setpname Kirito`)
-      if (name.length > 25) return warn(`Der Name ist zu lang (${name.length}/25 Zeichen).`)
+
+      let isBusiness = false
+      try {
+        const me = `${bare(sock.user?.id)}@s.whatsapp.net`
+        const profile = await Promise.race([
+          sock.getBusinessProfile(me),
+          new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 8000)),
+        ])
+        isBusiness = !!profile
+      } catch {}
+
+      const max = isBusiness ? BUSINESS_NAME_MAX : NAME_MAX
+      if (!force && name.length > max) {
+        return warn(
+          `Der Name ist zu lang (${name.length}/${max} Zeichen${isBusiness ? ', Business' : ''}).` +
+            (isBusiness ? '' : `\nBei WhatsApp Business ggf. mit ${PREFIX}setpname force <name> versuchen.`)
+        )
+      }
       await sock.updateProfileName(name)
-      return frame('Name geändert', [`👤 Neuer WhatsApp-Name: *${name}*`])
+      return frame('Name geändert', [
+        `👤 Neuer WhatsApp-Name: *${name}*`,
+        `📲 Konto: *${isBusiness ? 'WhatsApp Business' : 'WhatsApp (normal)'}* · ${name.length}/${max} Zeichen`,
+      ])
     },
     setwaname: (args, ctx) => commands.setpname(args, ctx),
 
