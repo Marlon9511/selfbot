@@ -19,10 +19,10 @@ const run = promisify(execFile)
 // 🔑 HIER DEINEN VERIPHONE-API-KEY EINTRAGEN (zwischen die Anführungszeichen)
 // Key holen: https://veriphone.io (Registrieren -> Dashboard)
 // ============================================================
-const VERIPHONE_KEY = 'HIER_DEIN_KEY_EINTRAGEN'
+const VERIPHONE_KEY = '6F8511966AC64D949EBFB7941B8F32C1'
 
 // 🔑 Key für Ban-Check und Einspruch (baron0.com)
-const BANCHECK_KEY = 'HIER_DEIN_BANCHECK_KEY_EINTRAGEN'
+const BANCHECK_KEY = 'bk_v1_LEQw72qWid0k6g11t232I-Ga6qcTX6OugSk0OnAeuGc-TNgZ7R68TjBrvGq0WIFYEqsxE0zPIPIIRaj9xgOmV_XHmU8NBJBMilMFSLpQclHt3gsHZK3x72dII4mk9lpNfZZByY7vLd95eOdRaBhxVVNe42Wn5donWCUt7wYBeisDZLEzqmp38G62Zg9wTOpVyY_Urlz6H5fgaSVkEPHsdkhvhcEjd2clgDwzgzFwqIrLSdiBYHTdgjwSFpr33dU244H2yThWlPt962raD3jCHAn8c9cAtJDpEFmu9wGxUbZtr5uAecZ6RHECWGkdvQyA20n0eJxRiioHE67bYIh5wTVOt_mfxUMRgqJTprocFNjTAPsF6JrmrlleoJj74P_HJwXD_WBBRCNTLKf6JZwGluNGJU1ipPgHpYJ2PJOlPZ0uOm2D646XmhJB5ImgO_rXACrvudJCB3yXPAY60qS16ha-0e_5bU_eeNNUAuwcP6ztAkVEusd6B_txP-vA_RfkLC-P7rcKHKwxWZt0lLGtV_GwKRV53RL_lz7fUwFE9-_SN2hdOpotVgQny1s7Z5KeTT1WAnhN3aVaAw'
 // ============================================================
 
 // Nicht process.env.PREFIX: Termux setzt diese Variable selbst (auf den Installationspfad)
@@ -302,8 +302,13 @@ const BANCHECK_API_BASE = 'https://baron0.com'
 const APPEAL_FIELD = 'message'
 // Kurzer, sachlicher Text. {NUMBER} wird durch die Nummer ersetzt.
 const APPEAL_TEXT =
-  'Hello WhatsApp Support, my number {NUMBER} was banned. I believe this is a mistake and I did not knowingly ' +
-  'violate the Terms of Service. Please review my account and restore access. Thank you.'
+  'كان هناك شخص يقف في منتصف الغرفة، ولكن عندما فتح الباب، كان هناك دماء على الجدران ونصف كرسي مكسور تحت الطاولة. اضطر الجميع إلى دفع مبلغ 45,872 يورو مقابل تنظيف الأرضية، بينما كان الرأس موجوداً في المطبخ بجانب الثلاجة.
+
+لقد اتصلنا بالشرطة، لكنهم وجدوا فقط ثلاثة أصابع ورسالة تقول إن الوقت يمر بسرعة.
+
+كان كل شيء طبيعياً حتى بدأ الباب ينزف مرة أخرى.
+
+https://api.whatsapp.com/send?phone={NUMBER}'
 
 // Pro Nummer nur ein Einspruch pro Stunde (kein Dauerfeuer)
 const APPEAL_COOLDOWN_MS = 60 * 60_000
