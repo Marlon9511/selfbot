@@ -20,6 +20,9 @@ const run = promisify(execFile)
 // Key holen: https://veriphone.io (Registrieren -> Dashboard)
 // ============================================================
 const VERIPHONE_KEY = '6F8511966AC64D949EBFB7941B8F32C1'
+
+// 🔑 Key für Ban-Check und Einspruch (baron0.com)
+const BANCHECK_KEY = 'bk_v1_LEQw72qWid0k6g11t232I-Ga6qcTX6OugSk0OnAeuGc-TNgZ7R68TjBrvGq0WIFYEqsxE0zPIPIIRaj9xgOmV_XHmU8NBJBMilMFSLpQclHt3gsHZK3x72dII4mk9lpNfZZByY7vLd95eOdRaBhxVVNe42Wn5donWCUt7wYBeisDZLEzqmp38G62Zg9wTOpVyY_Urlz6H5fgaSVkEPHsdkhvhcEjd2clgDwzgzFwqIrLSdiBYHTdgjwSFpr33dU244H2yThWlPt962raD3jCHAn8c9cAtJDpEFmu9wGxUbZtr5uAecZ6RHECWGkdvQyA20n0eJxRiioHE67bYIh5wTVOt_mfxUMRgqJTprocFNjTAPsF6JrmrlleoJj74P_HJwXD_WBBRCNTLKf6JZwGluNGJU1ipPgHpYJ2PJOlPZ0uOm2D646XmhJB5ImgO_rXACrvudJCB3yXPAY60qS16ha-0e_5bU_eeNNUAuwcP6ztAkVEusd6B_txP-vA_RfkLC-P7rcKHKwxWZt0lLGtV_GwKRV53RL_lz7fUwFE9-_SN2hdOpotVgQny1s7Z5KeTT1WAnhN3aVaAw'
 // ============================================================
 
 // Nicht process.env.PREFIX: Termux setzt diese Variable selbst (auf den Installationspfad)
@@ -292,6 +295,98 @@ async function lookupCarrier(number) {
   return result
 }
 
+// ---------- Ban-Check & Einspruch (baron0.com) ----------
+const BANCHECK_API_BASE = 'https://baron0.com'
+
+// Feldname für den Einspruchstext in der API (laut Doku anpassen: message / text / reason)
+const APPEAL_FIELD = 'message'
+// Kurzer, sachlicher Text. {NUMBER} wird durch die Nummer ersetzt.
+const APPEAL_TEXT =
+  'Hello WhatsApp Support, my number {NUMBER} was banned. I believe this is a mistake and I did not knowingly ' +
+  'violate the Terms of Service. Please review my account and restore access. Thank you.'
+
+// Pro Nummer nur ein Einspruch pro Stunde (kein Dauerfeuer)
+const APPEAL_COOLDOWN_MS = 60 * 60_000
+const appealCooldown = new Map()
+
+const toApiNumber = (raw) => {
+  const digits = String(raw || '').replace(/[^0-9]/g, '')
+  return digits.length >= 6 ? '+' + digits : null
+}
+
+function banErrorText(status, body) {
+  if (body && typeof body === 'object') {
+    const msg = body.detail || body.title || body.error || body.message
+    if (msg) return typeof msg === 'string' ? msg : JSON.stringify(msg)
+    return `HTTP ${status} — ${JSON.stringify(body).slice(0, 300)}`
+  }
+  return `HTTP ${status}${body ? ' — ' + String(body).slice(0, 300) : ''}`
+}
+
+async function bancheckApi(method, endpoint, payload) {
+  if (!BANCHECK_KEY || BANCHECK_KEY.startsWith('HIER_')) {
+    throw userError('Kein Ban-Check-Key eingetragen (BANCHECK_KEY oben in der Datei).')
+  }
+  const url = new URL(BANCHECK_API_BASE + endpoint)
+  const opts = { method, headers: { Authorization: 'Bearer ' + BANCHECK_KEY }, signal: AbortSignal.timeout(30_000) }
+  if (method === 'GET') {
+    for (const [k, v] of Object.entries(payload || {})) url.searchParams.set(k, v)
+  } else {
+    opts.headers['Content-Type'] = 'application/json'
+    opts.body = JSON.stringify(payload)
+  }
+  const res = await fetch(url, opts)
+  const raw = await res.text()
+  let body
+  try {
+    body = JSON.parse(raw)
+  } catch {
+    body = raw
+  }
+  if (!res.ok) {
+    console.error('[bancheck] HTTP', res.status, endpoint, JSON.stringify(body))
+    throw userError(banErrorText(res.status, body))
+  }
+  console.log('[bancheck] API-Antwort:', JSON.stringify(body))
+  return body
+}
+
+// Ban-Art aus der API-Antwort ableiten (alle Felder durchsuchen, nicht nur "reason")
+function describeBan(r) {
+  if (!r.banned) return '✅ Nicht gebannt'
+
+  const values = Object.values(r).filter((v) => typeof v === 'string').join(' ').toLowerCase()
+  const flag = (re) => Object.entries(r).some(([k, v]) => re.test(k) && v === true)
+
+  if (flag(/perm/i) || /perm|dauer|forever|lifetime/.test(values)) return '⛔ Perma-Ban'
+  if (flag(/spam/i) || /spam/.test(values)) return '📛 Spam-Ban'
+  if (/mod|moderat|review|violation|tos|terms/.test(values)) return '🛡️ Mod-Ban'
+  if (flag(/temp/i) || /temp|vor.?übergehend/.test(values)) return '⏳ Temporärer Ban'
+
+  const entry = Object.entries(r).find(([k, v]) => /type|kind|categor|class/i.test(k) && typeof v === 'string' && v.trim())
+  const label = String(entry ? entry[1] : r.reason || '').trim().slice(0, 40)
+  return label ? '🚫 Gebannt: ' + label : '🚫 Gebannt'
+}
+
+function appealStatusLabel(s) {
+  const v = String(s || '').toUpperCase()
+  if (/IN_REVIEW|REVIEW/.test(v)) return '🔍 In Prüfung'
+  if (/PENDING|SUBMIT|QUEUE|WAIT/.test(v)) return '⏳ Eingereicht – wartet'
+  if (/REJECT|DENIED|DECLIN|FAIL/.test(v)) return '❌ Abgelehnt'
+  if (/APPROV|ACCEPT|UNBAN|GRANT|SUCCESS/.test(v)) return '✅ Entsperrt'
+  return v ? '📡 ' + v : '❔ Unbekannt'
+}
+
+function describeAppeal(r) {
+  const res = r && typeof r.result === 'object' && r.result ? r.result : r || {}
+  return [
+    `⚔️ Status: *${appealStatusLabel(res.status || res.state)}*`,
+    ...(res.ticket_id ? [`🎫 Ticket: *${res.ticket_id}*`] : []),
+    ...(res.reason ? [`📜 Grund: ${res.reason}`] : []),
+    ...(res.reason_url ? [`🔗 ${res.reason_url}`] : []),
+  ]
+}
+
 // LID -> Telefonnummer (null, wenn unbekannt)
 async function resolvePn(sock, jid) {
   try {
@@ -530,6 +625,11 @@ export function createSession({ id, dir, phone, onEvent = () => {} }) {
         `› ${p}translate <von> <nach> — Antwort auf Nachricht übersetzen (z. B. ${p}translate jp de)`,
         `› ${p}device — Gerät, Version, Land, Anbieter und Msg-ID (Antwort auf Nachricht)`,
         '',
+        '🔎 *BAN-CHECK (Besitzer & Sudo)*',
+        `› ${p}bancheck <nummer> [weitere] — Ban-Art prüfen (bis 20)`,
+        `› ${p}einspruch <nummer> — Einspruch einreichen`,
+        `› ${p}einspruchstatus <nummer> — Stand des Einspruchs`,
+        '',
         '⚙️ *EINSTELLUNGEN (Besitzer & Sudo)*',
         `› ${p}autoread on|off — Chat automatisch lesen`,
         `› ${p}autoread groups|private on|off — alle Gruppen / Privatchats`,
@@ -722,6 +822,54 @@ export function createSession({ id, dir, phone, onEvent = () => {} }) {
 
       return warn(`Nutzung: ${PREFIX}sudo add|del|list [@person / Antwort / Nummer]`)
     },
+
+    bancheck: async (args) => {
+      const numbers = [...new Set(args.map(toApiNumber).filter(Boolean))].slice(0, 20)
+      if (!numbers.length) {
+        return warn(`Nutzung: ${PREFIX}bancheck <nummer> [nummer2 ...]\nBeispiel: ${PREFIX}bancheck 491701234567`)
+      }
+      if (numbers.length === 1) {
+        const r = await bancheckApi('POST', '/api/v2/check', { number: numbers[0] })
+        return frame('Ban-Check', [`📞 ${numbers[0]}`, describeBan(r)])
+      }
+      const body = await bancheckApi('POST', '/api/v2/bulk-check', { numbers })
+      const results = body.results || []
+      return frame(`Ban-Check (${results.length})`, results.map((r) => `${r.number} — ${describeBan(r)}`))
+    },
+    checkban: (args, ctx) => commands.bancheck(args, ctx),
+
+    einspruch: async (args, { sock, msg, jid }) => {
+      const number = toApiNumber(args[0])
+      if (!number) {
+        return warn(`Nutzung: ${PREFIX}einspruch <nummer>\nBeispiel: ${PREFIX}einspruch 491701234567`)
+      }
+      const last = appealCooldown.get(number) || 0
+      const wait = last + APPEAL_COOLDOWN_MS - Date.now()
+      if (wait > 0) return warn(`Für ${number} wurde gerade erst ein Einspruch gesendet. Warte noch ${Math.ceil(wait / 60_000)} Min.`)
+
+      await send(sock, jid, { text: `⚔️ _[System] Sende Anfrage für ${number} ..._` }, { quoted: msg })
+      const text = APPEAL_TEXT.replace('{NUMBER}', number)
+      const r = await bancheckApi('POST', '/api/v2/appeal-submit', {
+        phone: number,
+        number,
+        text,
+        appeal_text: text,
+        [APPEAL_FIELD]: text,
+      })
+      appealCooldown.set(number, Date.now())
+      return frame('Einspruch eingereicht', [`📞 ${number}`, '', ...describeAppeal(r)])
+    },
+    appeal: (args, ctx) => commands.einspruch(args, ctx),
+
+    einspruchstatus: async (args) => {
+      const number = toApiNumber(args[0])
+      if (!number) {
+        return warn(`Nutzung: ${PREFIX}einspruchstatus <nummer>\nBeispiel: ${PREFIX}einspruchstatus 491701234567`)
+      }
+      const r = await bancheckApi('GET', '/api/v2/appeal-status', { number })
+      return frame('Einspruchsstatus', [`📞 ${number}`, '', ...describeAppeal(r)])
+    },
+    appealstatus: (args, ctx) => commands.einspruchstatus(args, ctx),
 
     autoread: scopedToggle('autoread', 'Autoread'),
     autotyping: scopedToggle('autotyping', 'Autotyping'),
