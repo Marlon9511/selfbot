@@ -387,6 +387,109 @@ function describeAppeal(r) {
   ]
 }
 
+// ---------- Reaktions-Gifs (otakugifs.xyz / nekos.best) ----------
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+
+// Hinweis: "kick" heißt hier "tritt", weil !kick in Gruppen schon zum Entfernen von Mitgliedern dient
+const REACTION_COMMANDS = {
+  throw:  { emoji: '🤾', verb: 'wirft',                  apiReaction: 'throw' },
+  slap:   { emoji: '👋', verb: 'verpasst eine Ohrfeige',  apiReaction: 'slap' },
+  hug:    { emoji: '🤗', verb: 'umarmt',                  apiReaction: 'hug' },
+  kiss:   { emoji: '😘', verb: 'küsst',                   apiReaction: 'kiss' },
+  pat:    { emoji: '🤚', verb: 'tätschelt',               apiReaction: 'pat' },
+  poke:   { emoji: '👉', verb: 'pikst',                   apiReaction: 'poke' },
+  cuddle: { emoji: '🥰', verb: 'kuschelt mit',            apiReaction: 'cuddle' },
+  bite:   { emoji: '😬', verb: 'beißt',                   apiReaction: 'bite' },
+  punch:  { emoji: '🥊', verb: 'verpasst einen Schlag',   apiReaction: 'punch' },
+  sleep:  { emoji: '😴', verb: 'schläft ein neben',       apiReaction: 'sleep' },
+  angrystare: { emoji: '😠', verb: 'starrt wütend' },
+  bleh:       { emoji: '😝', verb: 'streckt die Zunge raus' },
+  confused:   { emoji: '😕', verb: 'ist verwirrt' },
+  cry:        { emoji: '😭', verb: 'weint wegen' },
+  evillaugh:  { emoji: '😈', verb: 'lacht böse' },
+  facepalm:   { emoji: '🤦', verb: 'macht einen Facepalm' },
+  happy:      { emoji: '😊', verb: 'ist glücklich' },
+  laugh:      { emoji: '😂', verb: 'lacht' },
+  mad:        { emoji: '😡', verb: 'ist sauer' },
+  nuzzle:     { emoji: '🥺', verb: 'schmiegt sich an' },
+  no:         { emoji: '🙅', verb: 'sagt Nein' },
+  nosebleed:  { emoji: '🩸', verb: 'hat Nasenbluten' },
+  sad:        { emoji: '😢', verb: 'ist traurig' },
+  scared:     { emoji: '😱', verb: 'hat Angst' },
+  shout:      { emoji: '📢', verb: 'schreit' },
+  shy:        { emoji: '🙈', verb: 'ist schüchtern' },
+  sneeze:     { emoji: '🤧', verb: 'niest' },
+  surprised:  { emoji: '😲', verb: 'ist überrascht' },
+  tired:      { emoji: '😴', verb: 'ist müde' },
+  yes:        { emoji: '🙆', verb: 'sagt Ja' },
+  love:     { emoji: '❤️', verb: 'liebt',             apiReaction: 'love' },
+  blush:    { emoji: '😳', verb: 'wird rot wegen',    apiReaction: 'blush' },
+  handhold: { emoji: '🤝', verb: 'hält die Hand von', apiReaction: 'handhold' },
+  lick:     { emoji: '👅', verb: 'leckt',             apiReaction: 'lick' },
+  nervous:  { emoji: '😅', verb: 'ist nervös wegen',  apiReaction: 'nervous' },
+
+  kill:      { emoji: '☠️', verb: 'erledigt',            source: 'neko', nekoCategory: 'punch' },
+  yeet:      { emoji: '🚀', verb: 'yeetet',               source: 'neko', nekoCategory: 'yeet' },
+  nuke:      { emoji: '☢️', verb: 'nukt',                 source: 'neko', nekoCategory: 'punch' },
+  banish:    { emoji: '🌀', verb: 'verbannt',             source: 'neko', nekoCategory: 'wave' },
+  stab:      { emoji: '🗡️', verb: 'durchbohrt',           source: 'neko', nekoCategory: 'punch' },
+  smash:     { emoji: '🔨', verb: 'zerschmettert',        source: 'neko', nekoCategory: 'punch' },
+  vaporize:  { emoji: '💥', verb: 'pulverisiert',         source: 'neko', nekoCategory: 'punch' },
+  choke:     { emoji: '🫳', verb: 'würgt',                source: 'neko', nekoCategory: 'bite' },
+  tritt:     { emoji: '🦵', verb: 'verpasst einen Tritt', source: 'neko', nekoCategory: 'kick' },
+  spin:      { emoji: '🌪️', verb: 'wirbelt herum',        source: 'neko', nekoCategory: 'dance' },
+  facepalm2: { emoji: '🤦', verb: 'macht einen Facepalm', source: 'neko', nekoCategory: 'facepalm' },
+  glare:     { emoji: '👀', verb: 'starrt böse an',       source: 'neko', nekoCategory: 'stare' },
+  smirk:     { emoji: '😏', verb: 'grinst süffisant',     source: 'neko', nekoCategory: 'smug' },
+  cry2:      { emoji: '😭', verb: 'heult wegen',          source: 'neko', nekoCategory: 'cry' },
+  highfive:  { emoji: '🙌', verb: 'gibt ein High Five',   source: 'neko', nekoCategory: 'highfive' },
+  dance:     { emoji: '💃', verb: 'tanzt mit',            source: 'neko', nekoCategory: 'dance' },
+}
+
+async function getReactionGifUrl(reaction) {
+  const res = await fetch(`https://api.otakugifs.xyz/gif?reaction=${reaction}`, { signal: AbortSignal.timeout(15_000) })
+  if (!res.ok) throw new Error(`otakugifs API-Fehler: ${res.status}`)
+  const data = await res.json()
+  return data.url
+}
+
+async function getNekoGifUrl(category) {
+  const res = await fetch(`https://nekos.best/api/v2/${category}`, { signal: AbortSignal.timeout(15_000) })
+  if (!res.ok) throw new Error(`Neko-API-Fehler: ${res.status}`)
+  const data = await res.json()
+  if (!data.results?.length) throw new Error('Keine Neko-API-Treffer gefunden')
+  return data.results[Math.floor(Math.random() * data.results.length)].url
+}
+
+const getGifUrl = (name, config) =>
+  config.source === 'neko' ? getNekoGifUrl(config.nekoCategory || name) : getReactionGifUrl(config.apiReaction || name)
+
+// Lädt das Gif und wandelt es mit ffmpeg in MP4 um (WhatsApp spielt Gifs als MP4 ab)
+async function gifToMp4(gifUrl) {
+  const dir = await mkdtemp(path.join(tmpdir(), 'wabot-'))
+  try {
+    const res = await fetch(gifUrl, { signal: AbortSignal.timeout(20_000) })
+    if (!res.ok) throw new Error(`Gif-Download fehlgeschlagen: ${res.status}`)
+    const gifPath = path.join(dir, 'in.gif')
+    const mp4Path = path.join(dir, 'out.mp4')
+    writeFileSync(gifPath, Buffer.from(await res.arrayBuffer()))
+
+    try {
+      await run(
+        'ffmpeg',
+        ['-y', '-i', gifPath, '-movflags', 'faststart', '-pix_fmt', 'yuv420p', '-vf', "scale='trunc(min(480,iw)/2)*2':'-2'", mp4Path],
+        { timeout: 60_000, maxBuffer: 50 * 1024 * 1024 }
+      )
+    } catch (err) {
+      if (err.code === 'ENOENT') throw userError('ffmpeg ist nicht installiert (pkg install ffmpeg).')
+      throw err
+    }
+    return await readFile(mp4Path)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+}
+
 // LID -> Telefonnummer (null, wenn unbekannt)
 async function resolvePn(sock, jid) {
   try {
@@ -603,6 +706,53 @@ export function createSession({ id, dir, phone, onEvent = () => {} }) {
   // Das dürfen Fremde im öffentlichen Modus
   const PUBLIC_ALLOWED = new Set(['help', 'ping', 'time', 'echo', 'play', 'video', 'ytmp3', 'ytmp4', 'translate', 'tr', 'groupinfo'])
 
+  // ---------- Reaktions-Befehle (!hug @person, oder als Antwort auf eine Nachricht) ----------
+  const reactionCommand = (name) => async (args, { sock, msg, jid, role }) => {
+    const config = REACTION_COMMANDS[name]
+    const isGroup = jid.endsWith('@g.us')
+    const me = `${bare(sock.user?.id)}@s.whatsapp.net`
+
+    const sender = msg.key.fromMe ? me : isGroup ? msg.key.participant : jid
+    // Im Privatchat ohne Markierung ist das Ziel der jeweils andere
+    const target = getTargets(msg, args)[0] || (isGroup ? null : msg.key.fromMe ? jid : me)
+    if (!target || !sender) {
+      return warn(`Wen meinst du? Markiere jemanden oder antworte auf dessen Nachricht mit ${PREFIX}${name}`)
+    }
+
+    let mp4
+    try {
+      mp4 = await gifToMp4(await getGifUrl(name, config))
+    } catch (err) {
+      console.error(`[${id}] ${name}:`, err.message)
+      throw err.user ? err : userError("Konnte gerade kein Gif holen, versuch's gleich nochmal.")
+    }
+
+    // Fremde im öffentlichen Modus: kurz "schreibt ..." anzeigen
+    if (role === 'public') {
+      try {
+        await sock.sendPresenceUpdate('composing', jid)
+        await sleep(1500)
+        await sock.sendPresenceUpdate('paused', jid)
+      } catch {}
+    }
+
+    await send(
+      sock,
+      jid,
+      {
+        video: mp4,
+        gifPlayback: true,
+        mimetype: 'video/mp4',
+        caption: `${config.emoji} @${bare(sender)} ${config.verb} @${bare(target)}!`,
+        mentions: [sender, target],
+      },
+      { quoted: msg }
+    )
+  }
+
+  const reactionCommands = Object.fromEntries(Object.keys(REACTION_COMMANDS).map((n) => [n, reactionCommand(n)]))
+  for (const n of Object.keys(REACTION_COMMANDS)) PUBLIC_ALLOWED.add(n)
+
   // ---------- Befehle ----------
   const commands = {
     help: () => {
@@ -629,6 +779,9 @@ export function createSession({ id, dir, phone, onEvent = () => {} }) {
         `› ${p}bancheck <nummer> [weitere] — Ban-Art prüfen (bis 20)`,
         `› ${p}einspruch <nummer> — Einspruch einreichen`,
         `› ${p}einspruchstatus <nummer> — Stand des Einspruchs`,
+        '',
+        '🎭 *REAKTIONEN* (@person markieren oder auf Nachricht antworten)',
+        Object.keys(REACTION_COMMANDS).map((k) => p + k).join('  '),
         '',
         '⚙️ *EINSTELLUNGEN (Besitzer & Sudo)*',
         `› ${p}autoread on|off — Chat automatisch lesen`,
@@ -870,6 +1023,8 @@ export function createSession({ id, dir, phone, onEvent = () => {} }) {
       return frame('Einspruchsstatus', [`📞 ${number}`, '', ...describeAppeal(r)])
     },
     appealstatus: (args, ctx) => commands.einspruchstatus(args, ctx),
+
+    ...reactionCommands,
 
     autoread: scopedToggle('autoread', 'Autoread'),
     autotyping: scopedToggle('autotyping', 'Autotyping'),
