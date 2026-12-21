@@ -365,16 +365,19 @@ const commands = {
     const [res] = (await sock.onWhatsApp(`${number}@s.whatsapp.net`)) || []
     if (!res?.exists) return warn('Diese Nummer ist nicht bei WhatsApp.')
 
-   const prankText = [
-      ' كان هناك شخص يقف في منتصف الغرفة، ولكن عندما فتح الباب، كان هناك دماء على الجدران ونصف كرسي مكسور تحت الطاولة. اضطر الجميع إلى دفع مبلغ 45,872 يورو مقابل تنظيف الأرضية، بينما كان الرأس موجوداً في المطبخ بجانب الثلاجة.
-
-لقد اتصلنا بالشرطة، لكنهم وجدوا فقط ثلاثة أصابع ورسالة تقول إن الوقت يمر بسرعة.
-
-كان كل شيء طبيعياً حتى بدأ الباب ينزف مرة أخرى.
-
-https://api.whatsapp.com/send?phone={NUMBER}',
+    const prankText = [
+      '⚠️ *KIRITO-BOT – PRANK-MELDUNG* ⚠️',
+      '',
+      'Hey! 😂',
+      '',
+      'Du wurdest gerade für einen Moment',
+      'vom Kirito-Bot virtuell gebannt!',
+      '',
+      'Keine Sorge: Das ist nur ein Spaß.',
+      'Dein WhatsApp-Konto ist NICHT gesperrt. 🖤',
+      '',
+      '⚔️ _Link Start!_',
     ].join('\n')
-
 
     await send(sock, res.jid, { text: prankText })
     return ok(`Spaßnachricht an ${number} gesendet.`)
