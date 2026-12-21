@@ -19,7 +19,7 @@ const run = promisify(execFile)
 // 🔑 HIER DEINEN VERIPHONE-API-KEY EINTRAGEN (zwischen die Anführungszeichen)
 // Key holen: https://veriphone.io (Registrieren -> Dashboard)
 // ============================================================
-const VERIPHONE_KEY = ' 6F8511966AC64D949EBFB7941B8F32C1'
+const VERIPHONE_KEY = '6F8511966AC64D949EBFB7941B8F32C1'
 // ============================================================
 
 // Nicht process.env.PREFIX: Termux setzt diese Variable selbst (auf den Installationspfad)
@@ -211,6 +211,8 @@ function detectPlatform(id = '', slot) {
   if (/^3EB0[0-9A-F]{36}$/i.test(id)) return '🤖 Bot / Baileys (verknüpftes Gerät)'
   if (/^3EB0[0-9A-F]{16,24}$/i.test(id)) return '🌐 WhatsApp Web / Desktop'
   if (/^3A.{18}$/.test(id)) return '🍎 iPhone (iOS)'
+  // iPhone (auch WhatsApp Business): IDs mit Präfix 2A. 32 Zeichen lasse ich aus, die sind meist Android.
+  if (/^2A[0-9A-F]+$/i.test(id) && id.length !== 32) return '🍎 iPhone (iOS)'
   if (/^3E.{20}$/.test(id)) return '🌐 WhatsApp Web'
   if (/^(.{21}|.{32})$/.test(id)) return '🤖 Android'
   if (/^(3F|.{18}$)/.test(id)) return '🖥️ WhatsApp Desktop'
