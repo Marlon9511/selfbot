@@ -197,6 +197,49 @@ async function translateText(text, from, to) {
   throw userError('Übersetzung fehlgeschlagen. Versuche es später erneut.')
 }
 
+// ---------- Geräte-Info ----------
+// Das Format der Nachrichten-ID verrät, von welchem WhatsApp-Client sie stammt (Erfahrungswerte, keine Garantie)
+function detectPlatform(id = '') {
+  if (/^3EB0[0-9A-F]{36}$/i.test(id)) return '🤖 Bot / Baileys (verknüpftes Gerät)'
+  if (/^3A.{18}$/.test(id)) return '🍎 iPhone (iOS)'
+  if (/^3E.{20}$/.test(id)) return '🌐 WhatsApp Web'
+  if (/^(.{21}|.{32})$/.test(id)) return '🤖 Android'
+  if (/^(3F|.{18}$)/.test(id)) return '🖥️ WhatsApp Desktop'
+  return '❓ unbekannt'
+}
+
+// Vorwahl -> Land (längste Übereinstimmung zuerst)
+const COUNTRIES = {
+  1: 'USA / Kanada', 7: 'Russland / Kasachstan', 20: 'Ägypten', 27: 'Südafrika', 30: 'Griechenland', 31: 'Niederlande',
+  32: 'Belgien', 33: 'Frankreich', 34: 'Spanien', 36: 'Ungarn', 39: 'Italien', 40: 'Rumänien', 41: 'Schweiz',
+  43: 'Österreich', 44: 'Großbritannien', 45: 'Dänemark', 46: 'Schweden', 47: 'Norwegen', 48: 'Polen', 49: 'Deutschland',
+  51: 'Peru', 52: 'Mexiko', 53: 'Kuba', 54: 'Argentinien', 55: 'Brasilien', 56: 'Chile', 57: 'Kolumbien', 58: 'Venezuela',
+  60: 'Malaysia', 61: 'Australien', 62: 'Indonesien', 63: 'Philippinen', 64: 'Neuseeland', 65: 'Singapur', 66: 'Thailand',
+  81: 'Japan', 82: 'Südkorea', 84: 'Vietnam', 86: 'China', 90: 'Türkei', 91: 'Indien', 92: 'Pakistan', 93: 'Afghanistan',
+  94: 'Sri Lanka', 95: 'Myanmar', 98: 'Iran', 212: 'Marokko', 213: 'Algerien', 216: 'Tunesien', 234: 'Nigeria', 254: 'Kenia',
+  351: 'Portugal', 352: 'Luxemburg', 353: 'Irland', 354: 'Island', 355: 'Albanien', 358: 'Finnland', 359: 'Bulgarien',
+  370: 'Litauen', 371: 'Lettland', 372: 'Estland', 380: 'Ukraine', 381: 'Serbien', 385: 'Kroatien', 386: 'Slowenien',
+  387: 'Bosnien und Herzegowina', 420: 'Tschechien', 421: 'Slowakei', 961: 'Libanon', 962: 'Jordanien', 964: 'Irak',
+  966: 'Saudi-Arabien', 971: 'Vereinigte Arabische Emirate', 972: 'Israel',
+}
+const countryOf = (num) => {
+  for (const len of [3, 2, 1]) {
+    const c = COUNTRIES[num.slice(0, len)]
+    if (c) return c
+  }
+  return null
+}
+
+// LID -> Telefonnummer (null, wenn unbekannt)
+async function resolvePn(sock, jid) {
+  try {
+    if (!jid || !jid.endsWith('@lid')) return jid
+    return (await sock.signalRepository?.lidMapping?.getPNForLID(jid)) || null
+  } catch {
+    return null
+  }
+}
+
 /**
  * Eine WhatsApp-Session. Jede Session hat eigene Anmeldedaten, Sudo-Liste und Einstellungen.
  * Besitzer der Session ist die verknüpfte Nummer selbst.
@@ -423,6 +466,7 @@ export function createSession({ id, dir, phone, onEvent = () => {} }) {
         `› ${p}video <suche/link> — MP4 von YouTube`,
         `› ${p}ytmp3 / ${p}ytmp4 <link> — wie oben`,
         `› ${p}translate <von> <nach> — Antwort auf Nachricht übersetzen (z. B. ${p}translate jp de)`,
+        `› ${p}device — Gerät, Version, Land und Msg-ID (Antwort auf Nachricht)`,
         '',
         '⚙️ *EINSTELLUNGEN (Besitzer & Sudo)*',
         `› ${p}autoread on|off — Chat automatisch lesen`,
@@ -515,6 +559,53 @@ export function createSession({ id, dir, phone, onEvent = () => {} }) {
       return frame('Übersetzer', [`🌐 ${head} → ${to}`, '', r.text])
     },
     tr: (args, ctx) => commands.translate(args, ctx),
+
+    // !device (Antwort auf eine Nachricht) — ohne Antwort: Infos zu deiner eigenen Nachricht
+    device: async (args, { sock, msg, jid }) => {
+      const info = ctxInfo(msg)
+      const quoted = !!info?.stanzaId
+      const isGroup = jid.endsWith('@g.us')
+      const msgId = quoted ? info.stanzaId : msg.key.id
+
+      // Absender bestimmen
+      let who
+      if (quoted) who = info.participant || jid
+      else if (msg.key.fromMe) who = sock.user?.id
+      else who = isGroup ? msg.key.participant : jid
+
+      // Telefonnummer-JID (bei LIDs über Alt-Feld oder Mapping)
+      let pnJid = who
+      if (who?.endsWith('@lid')) {
+        const alt = quoted ? null : isGroup ? msg.key.participantAlt : msg.key.remoteJidAlt
+        pnJid = alt || (await resolvePn(sock, who))
+      }
+      const number = pnJid && pnJid.endsWith('@s.whatsapp.net') ? bare(pnJid) : ''
+
+      // Business oder normales WhatsApp (nur ermittelbar, wenn der Server ein Business-Profil kennt)
+      let version = '❓ unbekannt'
+      try {
+        const profile = await Promise.race([
+          sock.getBusinessProfile(pnJid || who),
+          new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 8000)),
+        ])
+        version = profile ? '💼 WhatsApp Business' : '💬 WhatsApp (normal)'
+      } catch {}
+
+      const slot = who?.match(/:(\d+)@/)?.[1]
+      const country = number ? countryOf(number) : null
+
+      return frame('Geräte-Info', [
+        `📱 Gerät: *${detectPlatform(msgId)}*`,
+        `📲 Version: *${version}*`,
+        ...(slot !== undefined ? [`🔗 Slot: *${slot === '0' ? 'Hauptgerät (Handy)' : `verknüpftes Gerät #${slot}`}*`] : []),
+        `📞 Nummer: *${number ? `+${number}` : 'nicht auflösbar (LID)'}*`,
+        `🌍 Land: *${country || 'unbekannt'}*`,
+        '📡 Anbieter: _WhatsApp gibt den Netzbetreiber nicht preis_',
+        ...(!quoted && msg.pushName ? [`👤 Name: *${msg.pushName}*`] : []),
+        '🆔 Msg-ID:',
+        '```' + msgId + '```',
+      ])
+    },
 
     ban: async (args, { sock }) => {
       const num = (args[0] || '').replace(/\D/g, '')
