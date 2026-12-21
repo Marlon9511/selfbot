@@ -20,6 +20,7 @@ const PREFIX = process.env.BOT_PREFIX || '!'
 const DEBUG = process.env.BOT_DEBUG === '1' // BOT_DEBUG=1 npm start zeigt jede eingehende Nachricht
 const AUTH_DIR = 'auth'
 const SUDO_FILE = 'sudo.json'
+const SETTINGS_FILE = 'settings.json'
 const YTDLP = process.env.YTDLP_PATH || 'yt-dlp'
 const MAX_MINUTES = Number(process.env.MAX_MINUTES) || 20
 const logger = pino({ level: 'silent' })
@@ -61,6 +62,55 @@ try {
   console.error('sudo.json konnte nicht gelesen werden:', err.message)
 }
 const saveSudo = () => writeFileSync(SUDO_FILE, JSON.stringify([...sudoSet], null, 2))
+
+// ---------- Einstellungen (bleiben nach Neustart erhalten) ----------
+const scoped = () => ({ groups: false, private: false, chats: [] })
+let settings = {
+  public: false, // Bot für alle offen
+  online: false, // immer online
+  autoread: scoped(), // Nachrichten automatisch lesen
+  autotyping: scoped(), // "schreibt ..." anzeigen
+  antilink: {}, // { [gruppenJid]: 'delete' | 'kick' }
+}
+try {
+  if (existsSync(SETTINGS_FILE)) {
+    settings = { ...settings, ...JSON.parse(readFileSync(SETTINGS_FILE, 'utf8')) }
+  }
+} catch (err) {
+  console.error('settings.json konnte nicht gelesen werden:', err.message)
+}
+const saveSettings = () => writeFileSync(SETTINGS_FILE, JSON.stringify(settings, null, 2))
+
+const featureOn = (feature, jid) => {
+  const f = settings[feature]
+  return f.chats.includes(jid) || (jid.endsWith('@g.us') ? f.groups : f.private)
+}
+
+const parseState = (v) => (v === 'on' ? true : v === 'off' ? false : null)
+
+// Gemeinsamer Schalter für autoread / autotyping
+const scopedToggle = (feature, label) => async (args, { jid }) => {
+  const f = settings[feature]
+  const a = (args[0] || '').toLowerCase()
+  const b = (args[1] || '').toLowerCase()
+  const usage = warn(
+    `Nutzung:\n${PREFIX}${feature} on|off — nur dieser Chat\n${PREFIX}${feature} groups on|off — alle Gruppen\n${PREFIX}${feature} private on|off — alle Privatchats`
+  )
+
+  if (a === 'groups' || a === 'private') {
+    const s = parseState(b)
+    if (s === null) return usage
+    f[a] = s
+    saveSettings()
+    return ok(`${label} für ${a === 'groups' ? 'alle Gruppen' : 'alle Privatchats'}: *${b}*`)
+  }
+
+  const s = parseState(a)
+  if (s === null) return usage
+  f.chats = s ? [...new Set([...f.chats, jid])] : f.chats.filter((c) => c !== jid)
+  saveSettings()
+  return ok(`${label} in diesem Chat: *${a}*`)
+}
 
 // ---------- Helfer ----------
 // Merkt sich die IDs eigener Antworten, damit der Bot nie auf sich selbst reagiert
@@ -268,12 +318,37 @@ const groupCommands = {
     })
     await deleteQuietly(sock, jid, msg.key)
   },
+
+  // !antilink on (Link löschen) | kick (löschen + entfernen) | off
+  antilink: (args, { jid }) => {
+    const a = (args[0] || '').toLowerCase()
+    if (a === 'on') settings.antilink[jid] = 'delete'
+    else if (a === 'kick') settings.antilink[jid] = 'kick'
+    else if (a === 'off') delete settings.antilink[jid]
+    else {
+      const now = settings.antilink[jid]
+      return warn(
+        `Nutzung:\n${PREFIX}antilink on — Links löschen\n${PREFIX}antilink kick — löschen + Sender entfernen\n${PREFIX}antilink off — aus\n\nAktuell: *${now === 'kick' ? 'kick' : now ? 'löschen' : 'aus'}*`
+      )
+    }
+    saveSettings()
+    return frame('Antilink', [
+      a === 'off'
+        ? '🔓 Links sind in dieser Gruppe wieder erlaubt.'
+        : `🛡️ Aktiv: ${a === 'kick' ? 'Link löschen und Sender entfernen' : 'Links werden gelöscht'}.`,
+      '_Admins, Besitzer und Verbündete sind ausgenommen. Der Bot braucht Admin-Rechte._',
+    ])
+  },
 }
 
+// Diese Befehle funktionieren nur in Gruppen
 const GROUP_ONLY = new Set(Object.keys(groupCommands))
 
 // Diese Befehle darf nur der Besitzer nutzen, nicht die Sudo-User
-const OWNER_ONLY = new Set(['sudo', 'ban'])
+const OWNER_ONLY = new Set(['sudo', 'ban', 'autoread', 'autotyping', 'public', 'online', 'settings', 'antilink'])
+
+// Das dürfen Fremde im öffentlichen Modus
+const PUBLIC_ALLOWED = new Set(['help', 'ping', 'time', 'echo', 'play', 'video', 'ytmp3', 'ytmp4', 'groupinfo'])
 
 // ---------- Befehle ----------
 const commands = {
@@ -295,6 +370,14 @@ const commands = {
       `› ${p}video <suche/link> — MP4 von YouTube`,
       `› ${p}ytmp3 / ${p}ytmp4 <link> — wie oben`,
       '',
+      '⚙️ *EINSTELLUNGEN (Besitzer)*',
+      `› ${p}autoread on|off — Chat automatisch lesen`,
+      `› ${p}autoread groups|private on|off — alle Gruppen / Privatchats`,
+      `› ${p}autotyping on|off — "schreibt ..." anzeigen (gleiche Optionen)`,
+      `› ${p}online on|off — immer online`,
+      `› ${p}public on|off — Bot für alle öffnen`,
+      `› ${p}settings — aktueller Status`,
+      '',
       '🛡️ *GRUPPE*',
       `› ${p}hidetag [text] — alle unsichtbar taggen`,
       `› ${p}tagall [text] — alle sichtbar taggen`,
@@ -302,6 +385,7 @@ const commands = {
       `› ${p}groupinfo — Infos zur Gruppe`,
       `› ${p}link / ${p}revoke — Einladungslink`,
       `› ${p}del — Antwort auf Nachricht löscht sie`,
+      `› ${p}antilink on|kick|off — Links verbieten`,
       '',
       '👑 *VERWALTUNG*',
       `› ${p}kick / ${p}add — verbannen / rekrutieren`,
@@ -412,11 +496,54 @@ const commands = {
     return warn(`Nutzung: ${PREFIX}sudo add|del|list [@person / Antwort / Nummer]`)
   },
 
+  // Chats automatisch als gelesen markieren
+  autoread: scopedToggle('autoread', 'Autoread'),
+
+  // "schreibt ..." anzeigen, sobald jemand schreibt
+  autotyping: scopedToggle('autotyping', 'Autotyping'),
+
+  // Immer online
+  online: async (args, { sock }) => {
+    const s = parseState((args[0] || '').toLowerCase())
+    if (s === null) return warn(`Nutzung: ${PREFIX}online on|off`)
+    settings.online = s
+    saveSettings()
+    try {
+      await sock.sendPresenceUpdate(s ? 'available' : 'unavailable')
+    } catch {}
+    return s
+      ? frame('Wachsam', ['🟢 Der Bot bleibt jetzt dauerhaft online.'])
+      : frame('Ruhemodus', ['⚫ Der Bot zeigt sich nicht mehr als online.'])
+  },
+
+  // Öffentlicher Modus: jeder darf die erlaubten Befehle nutzen
+  public: (args) => {
+    const s = parseState((args[0] || '').toLowerCase())
+    if (s === null) return warn(`Nutzung: ${PREFIX}public on|off`)
+    settings.public = s
+    saveSettings()
+    return s
+      ? frame('Tore geöffnet', ['🌍 Jeder darf jetzt die freigegebenen Skills nutzen.'])
+      : frame('Tore geschlossen', ['🔒 Nur Besitzer und Verbündete.'])
+  },
+
+  settings: () => {
+    const yn = (v) => (v ? '✅' : '❌')
+    const line = (name, f) => `${name}: Gruppen ${yn(f.groups)} · Privat ${yn(f.private)} · Einzelchats *${f.chats.length}*`
+    return frame('Status', [
+      `🌍 Öffentlich: ${yn(settings.public)}`,
+      `🟢 Immer online: ${yn(settings.online)}`,
+      line('👁️ Autoread', settings.autoread),
+      line('⌨️ Autotyping', settings.autotyping),
+      `🛡️ Antilink aktiv in *${Object.keys(settings.antilink).length}* Gruppen`,
+    ])
+  },
+
   ...groupCommands,
 }
 
 // ---------- Berechtigung ----------
-// Gibt 'owner', 'sudo' oder null zurück
+// Gibt 'owner', 'sudo', 'public' oder null zurück
 function getRole(sock, msg) {
   const key = msg.key
   const chat = key.remoteJid
@@ -439,6 +566,7 @@ function getRole(sock, msg) {
 
   if (ids.some((id) => OWNER_IDS.has(id))) return 'owner'
   if (ids.some((id) => sudoSet.has(id))) return 'sudo'
+  if (settings.public) return 'public'
   return null
 }
 
@@ -454,15 +582,76 @@ function getText(msg) {
   )
 }
 
+// ---------- Antilink ----------
+const LINK_RE = /(?:https?:\/\/|www\.)\S+|chat\.whatsapp\.com\/\S+/i
+
+// Gibt true zurück, wenn die Nachricht wegen eines Links behandelt wurde
+async function antilinkCheck(sock, msg) {
+  const jid = msg.key.remoteJid
+  if (!jid?.endsWith('@g.us') || msg.key.fromMe) return false
+  const mode = settings.antilink[jid]
+  if (!mode) return false
+
+  const text = getText(msg)
+  if (!LINK_RE.test(text)) return false
+  // Bot-Befehle (z. B. !play <link>) nicht blockieren
+  if (text.trim().startsWith(PREFIX)) return false
+
+  // Besitzer und Verbündete sind ausgenommen
+  const role = getRole(sock, msg)
+  if (role === 'owner' || role === 'sudo') return false
+
+  const senderIds = [msg.key.participant, msg.key.participantAlt].filter(Boolean).map(bare)
+
+  // Admins sind ausgenommen
+  try {
+    const meta = await sock.groupMetadata(jid)
+    const isAdmin = meta.participants.some(
+      (p) =>
+        p.admin &&
+        [p.id, p.lid, p.phoneNumber].filter(Boolean).map(bare).some((id) => senderIds.includes(id))
+    )
+    if (isAdmin) return false
+  } catch (err) {
+    console.error('antilink groupMetadata:', err.message)
+    return false
+  }
+
+  try {
+    await sock.sendMessage(jid, { delete: msg.key })
+    if (mode === 'kick' && msg.key.participant) {
+      await sock.groupParticipantsUpdate(jid, [msg.key.participant], 'remove')
+      await send(sock, jid, {
+        text: frame('Antilink', [`🚪 @${bare(msg.key.participant)} wurde wegen eines Links entfernt.`]),
+        mentions: [msg.key.participant],
+      })
+    } else {
+      await send(sock, jid, {
+        text: warn(`@${bare(msg.key.participant)} hier sind keine Links erlaubt.`),
+        mentions: msg.key.participant ? [msg.key.participant] : [],
+      })
+    }
+  } catch (err) {
+    console.error('antilink (Bot braucht Admin-Rechte):', err.message)
+  }
+  return true
+}
+
 // ---------- Verbindung ----------
+let onlineTimer
+
 async function start() {
   const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR)
   const { version } = await fetchLatestBaileysVersion()
+
+  clearInterval(onlineTimer)
 
   const sock = makeWASocket({
     version,
     auth: state,
     logger,
+    // Nur online anzeigen, wenn "immer online" aktiv ist (sonst kommen Handy-Benachrichtigungen weiter an)
+    markOnlineOnConnect: settings.online,
   })
 
   sock.ev.on('creds.update', saveCreds)
@@ -479,9 +668,17 @@ async function start() {
       resolveLid(sock, `${OWNER_NUMBER}@s.whatsapp.net`).then((lid) => {
         if (lid) OWNER_IDS.add(bare(lid))
       })
+
+      // Immer online: alle 30 Sekunden "available" senden
+      clearInterval(onlineTimer)
+      if (settings.online) sock.sendPresenceUpdate('available').catch(() => {})
+      onlineTimer = setInterval(() => {
+        if (settings.online) sock.sendPresenceUpdate('available').catch(() => {})
+      }, 30_000)
     }
 
     if (connection === 'close') {
+      clearInterval(onlineTimer)
       const code = lastDisconnect?.error?.output?.statusCode
       if (code === DisconnectReason.loggedOut) {
         console.log(`🚪 Abgemeldet. Lösche den Ordner "${AUTH_DIR}" und starte neu, um dich neu zu verbinden.`)
@@ -507,6 +704,19 @@ async function start() {
         if (DEBUG) {
           console.log('Nachricht:', type, 'fromMe=' + !!msg.key.fromMe, msg.key.remoteJid, Object.keys(msg.message).join(','))
         }
+
+        // Autoread / Autotyping (nur bei Nachrichten anderer)
+        const chatJid = msg.key.remoteJid
+        if (!msg.key.fromMe && chatJid && chatJid !== 'status@broadcast') {
+          if (featureOn('autoread', chatJid)) sock.readMessages([msg.key]).catch(() => {})
+          if (featureOn('autotyping', chatJid)) {
+            sock.sendPresenceUpdate('composing', chatJid).catch(() => {})
+            setTimeout(() => sock.sendPresenceUpdate('paused', chatJid).catch(() => {}), 3000)
+          }
+        }
+
+        // Antilink: Nachricht mit Link wurde bereits behandelt
+        if (await antilinkCheck(sock, msg)) continue
 
         const role = getRole(sock, msg)
         if (!role) {
@@ -534,6 +744,11 @@ async function start() {
 
         if (OWNER_ONLY.has(name) && role !== 'owner') {
           await send(sock, jid, { text: '🔒 Das darf nur der schwarze Schwertkämpfer (Besitzer).' }, { quoted: msg })
+          continue
+        }
+
+        if (role === 'public' && !PUBLIC_ALLOWED.has(name)) {
+          await send(sock, jid, { text: '🔒 Dieser Skill ist im öffentlichen Modus nicht verfügbar.' }, { quoted: msg })
           continue
         }
 
