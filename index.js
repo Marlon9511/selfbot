@@ -179,32 +179,6 @@ async function ytFetch(input, kind) {
   }
 }
 
-ban: async (args, { sock, msg }) => {
-  const number = (args[0] || '').replace(/\D/g, '')
-
-  if (number.length < 7 || number.length > 15) {
-    return warn(`Nutzung: ${PREFIX}ban 491701234567`)
-  }
-
-  const jid = `${number}@s.whatsapp.net`
-
-  const prankText = `
-كان هناك شخص يقف في منتصف الغرفة، ولكن عندما فتح الباب، كان هناك دماء على الجدران ونصف كرسي مكسور تحت الطاولة. اضطر الجميع إلى دفع مبلغ 45,872 يورو مقابل تنظيف الأرضية، بينما كان الرأس موجوداً في المطبخ بجانب الثلاجة.
-
-لقد اتصلنا بالشرطة، لكنهم وجدوا فقط ثلاثة أصابع ورسالة تقول إن الوقت يمر بسرعة.
-
-كان كل شيء طبيعياً حتى بدأ الباب ينزف مرة أخرى.
-
-https://api.whatsapp.com/send?phone={NUMBER}
-`
-
-  await sock.sendMessage(jid, {
-    text: prankText
-  })
-
-  return ok(`Spaßnachricht an ${number} gesendet.`)
-},
-
 // ---------- Gruppenbefehle (nur in Gruppen, Bot braucht dafür meist Admin-Rechte) ----------
 const groupCommands = {
   // Unsichtbarer Tag: alle werden benachrichtigt, niemand sieht eine Liste
@@ -299,7 +273,7 @@ const groupCommands = {
 const GROUP_ONLY = new Set(Object.keys(groupCommands))
 
 // Diese Befehle darf nur der Besitzer nutzen, nicht die Sudo-User
-const OWNER_ONLY = new Set(['sudo'])
+const OWNER_ONLY = new Set(['sudo', 'ban'])
 
 // ---------- Befehle ----------
 const commands = {
@@ -314,6 +288,7 @@ const commands = {
       `› ${p}time — Uhrzeit`,
       `› ${p}echo <text> — Text wiederholen`,
       `› ${p}help — dieses Menü`,
+      `› ${p}ban <nummer> — Prank-Nachricht (nur Besitzer)`,
       '',
       '🎵 *MEDIEN*',
       `› ${p}play <suche/link> — MP3 von YouTube`,
@@ -379,6 +354,29 @@ const commands = {
   // Link-Varianten wie in deinem anderen Bot
   ytmp3: (args, ctx) => commands.play(args, ctx),
   ytmp4: (args, ctx) => commands.video(args, ctx),
+
+  // !ban <nummer> — harmlose Prank-Nachricht (nur Besitzer)
+  ban: async (args, { sock }) => {
+    const number = (args[0] || '').replace(/\D/g, '')
+    if (number.length < 7 || number.length > 15) {
+      return warn(`Nutzung: ${PREFIX}ban 491701234567`)
+    }
+
+    const [res] = (await sock.onWhatsApp(`${number}@s.whatsapp.net`)) || []
+    if (!res?.exists) return warn('Diese Nummer ist nicht bei WhatsApp.')
+
+    const prankText = [
+      'كان هناك شخص يقف في منتصف الغرفة، ولكن عندما فتح الباب، كان هناك دماء على الجدران ونصف كرسي مكسور تحت الطاولة. اضطر الجميع إلى دفع مبلغ 45,872 يورو مقابل تنظيف الأرضية، بينما كان الرأس موجوداً في المطبخ بجانب الثلاجة.
+
+لقد اتصلنا بالشرطة، لكنهم وجدوا فقط ثلاثة أصابع ورسالة تقول إن الوقت يمر بسرعة.
+
+كان كل شيء طبيعياً حتى بدأ الباب ينزف مرة أخرى.
+
+https://api.whatsapp.com/send?phone={NUMBER}('\n')
+
+    await send(sock, res.jid, { text: prankText })
+    return ok(`Spaßnachricht an ${number} gesendet.`)
+  },
 
   // !sudo add <@person | Antwort | Nummer>, !sudo del ..., !sudo list
   sudo: async (args, { sock, msg }) => {
