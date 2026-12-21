@@ -352,20 +352,41 @@ async function bancheckApi(method, endpoint, payload) {
 }
 
 // Ban-Art aus der API-Antwort ableiten (alle Felder durchsuchen, nicht nur "reason")
-function describeBan(r) {
-  if (!r.banned) return '✅ Nicht gebannt'
+function flattenObj(obj, prefix = '', out = []) {
+  for (const [k, v] of Object.entries(obj || {})) {
+    if (v && typeof v === 'object') flattenObj(v, prefix + k + '.', out)
+    else out.push([prefix + k, v])
+  }
+  return out
+}
 
-  const values = Object.values(r).filter((v) => typeof v === 'string').join(' ').toLowerCase()
-  const flag = (re) => Object.entries(r).some(([k, v]) => re.test(k) && v === true)
+// verbose = true: bei unbekannter Ban-Art die Rohdaten der API mit anzeigen
+function describeBan(r, verbose = false) {
+  const root = r && typeof r.result === 'object' && r.result ? r.result : r || {}
+  const flat = flattenObj(root)
+  const isTrue = (v) => v === true || v === 1 || String(v).toLowerCase() === 'true'
+  const text = flat.filter(([, v]) => typeof v === 'string').map(([, v]) => v).join(' ').toLowerCase()
+  const flagOn = (re) => flat.some(([k, v]) => re.test(k) && isTrue(v))
 
-  if (flag(/perm/i) || /perm|dauer|forever|lifetime/.test(values)) return '⛔ Perma-Ban'
-  if (flag(/spam/i) || /spam/.test(values)) return '📛 Spam-Ban'
-  if (/mod|moderat|review|violation|tos|terms/.test(values)) return '🛡️ Mod-Ban'
-  if (flag(/temp/i) || /temp|vor.?übergehend/.test(values)) return '⏳ Temporärer Ban'
+  // Gebannt oder nicht? Erst das Feld "banned", sonst aus den Textwerten
+  const bannedField = flat.find(([k]) => /(^|\.)(is_?)?banned$/i.test(k))
+  const banned = bannedField
+    ? isTrue(bannedField[1])
+    : /\bban(ned)?\b|gebannt/.test(text) && !/unban|not banned|no ban|nicht gebannt|clean/.test(text)
+  if (!banned) return '✅ Unban (nicht gebannt)'
 
-  const entry = Object.entries(r).find(([k, v]) => /type|kind|categor|class/i.test(k) && typeof v === 'string' && v.trim())
-  const label = String(entry ? entry[1] : r.reason || '').trim().slice(0, 40)
-  return label ? '🚫 Gebannt: ' + label : '🚫 Gebannt'
+  const spam = flagOn(/spam/i) || /spam/.test(text)
+  const hard = flagOn(/perm|hard/i) || /perm|hard|dauer|forever|lifetime/.test(text)
+  const temp = flagOn(/temp|soft/i) || /temp|soft|vor.?übergehend|restrict/.test(text)
+
+  if (spam && hard) return '📛⛔ Spam-Ban (Hard / Perma)'
+  if (spam) return '📛 Spam-Ban'
+  if (hard) return '⛔ Hard-Ban (Perma)'
+  if (/mod|moderat|review|violation|tos|terms/.test(text)) return '🛡️ Mod-Ban'
+  if (temp) return '⏳ Temporärer Ban'
+
+  const raw = JSON.stringify(root).slice(0, 200)
+  return '🚫 Gebannt (Art unbekannt)' + (verbose ? `\n_API: ${raw}_` : '')
 }
 
 function appealStatusLabel(s) {
@@ -983,7 +1004,7 @@ export function createSession({ id, dir, phone, onEvent = () => {} }) {
       }
       if (numbers.length === 1) {
         const r = await bancheckApi('POST', '/api/v2/check', { number: numbers[0] })
-        return frame('Ban-Check', [`📞 ${numbers[0]}`, describeBan(r)])
+        return frame('Ban-Check', [`📞 ${numbers[0]}`, describeBan(r, true)])
       }
       const body = await bancheckApi('POST', '/api/v2/bulk-check', { numbers })
       const results = body.results || []
