@@ -230,6 +230,25 @@ const countryOf = (num) => {
   return null
 }
 
+// Anbieter-Schätzung nach Nummernblock (nur DE und AT). Nach einer Rufnummernmitnahme kann das falsch sein.
+const CARRIER_BLOCKS = {
+  49: {
+    151: 'Telekom', 160: 'Telekom', 170: 'Telekom', 171: 'Telekom', 175: 'Telekom',
+    152: 'Vodafone', 162: 'Vodafone', 172: 'Vodafone', 173: 'Vodafone', 174: 'Vodafone',
+    157: 'O2 (Telefónica)', 159: 'O2 (Telefónica)', 163: 'O2 (Telefónica)', 176: 'O2 (Telefónica)',
+    177: 'O2 (Telefónica)', 178: 'O2 (Telefónica)', 179: 'O2 (Telefónica)',
+  },
+  43: {
+    650: 'Drei', 660: 'Drei', 688: 'Drei', 699: 'Drei',
+    664: 'A1', 680: 'A1 (bob)', 681: 'A1 (yesss!)',
+    676: 'Magenta',
+  },
+}
+const carrierOf = (num) => {
+  const cc = num.startsWith('49') ? 49 : num.startsWith('43') ? 43 : null
+  return cc ? CARRIER_BLOCKS[cc][num.slice(String(cc).length, String(cc).length + 3)] || null : null
+}
+
 // LID -> Telefonnummer (null, wenn unbekannt)
 async function resolvePn(sock, jid) {
   try {
@@ -600,7 +619,7 @@ export function createSession({ id, dir, phone, onEvent = () => {} }) {
         ...(slot !== undefined ? [`🔗 Slot: *${slot === '0' ? 'Hauptgerät (Handy)' : `verknüpftes Gerät #${slot}`}*`] : []),
         `📞 Nummer: *${number ? `+${number}` : 'nicht auflösbar (LID)'}*`,
         `🌍 Land: *${country || 'unbekannt'}*`,
-        '📡 Anbieter: _WhatsApp gibt den Netzbetreiber nicht preis_',
+        `📡 Anbieter: *${(number && carrierOf(number)) || 'unbekannt'}* _(geschätzt nach Nummernblock, nur DE/AT)_`,
         ...(!quoted && msg.pushName ? [`👤 Name: *${msg.pushName}*`] : []),
         '🆔 Msg-ID:',
         '```' + msgId + '```',
