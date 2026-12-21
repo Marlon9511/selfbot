@@ -1,0 +1,825 @@
+import makeWASocket, {
+  useMultiFileAuthState,
+  DisconnectReason,
+  fetchLatestBaileysVersion,
+  normalizeMessageContent,
+  Browsers,
+} from '@whiskeysockets/baileys'
+import pino from 'pino'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+
+const run = promisify(execFile)
+
+// Nicht process.env.PREFIX: Termux setzt diese Variable selbst (auf den Installationspfad)
+const PREFIX = process.env.BOT_PREFIX || '!'
+const DEBUG = process.env.BOT_DEBUG === '1'
+const YTDLP = process.env.YTDLP_PATH || 'yt-dlp'
+const MAX_MINUTES = Number(process.env.MAX_MINUTES) || 20
+const PAIR_TIMEOUT_MS = 3 * 60_000
+const logger = pino({ level: 'silent' })
+
+// "491701234567:12@s.whatsapp.net" -> "491701234567"
+const bare = (jid) => (jid ? jid.split('@')[0].split(':')[0] : '')
+
+// ---------- Kirito-Style ----------
+const LINE = '━━━━━━━━━━━━━━━━━━━━'
+const frame = (title, lines = []) =>
+  [`⚔️ *${title.toUpperCase()}* ⚔️`, LINE, ...lines, LINE, '🖤 _Kirito-Bot_'].join('\n')
+const ok = (text) => `✅ ${text}`
+const warn = (text) => `⚠️ ${text}`
+
+function hpBar(ms) {
+  const level = ms < 300 ? 5 : ms < 600 ? 4 : ms < 1000 ? 3 : ms < 2000 ? 2 : 1
+  return '🟩'.repeat(level) + '⬛'.repeat(5 - level)
+}
+
+const parseState = (v) => (v === 'on' ? true : v === 'off' ? false : null)
+const userError = (message) => Object.assign(new Error(message), { user: true })
+const LINK_RE = /(?:https?:\/\/|www\.)\S+|chat\.whatsapp\.com\/\S+/i
+
+// ---------- Helfer ohne Session-Zustand ----------
+async function resolveLid(sock, jid) {
+  try {
+    if (!jid || jid.endsWith('@lid')) return jid
+    return (await sock.signalRepository?.lidMapping?.getLIDForPN(jid)) || null
+  } catch {
+    return null
+  }
+}
+
+const ctxInfo = (msg) => {
+  const m = normalizeMessageContent(msg.message)
+  return (m?.extendedTextMessage || m?.imageMessage || m?.videoMessage)?.contextInfo
+}
+
+const quotedText = (msg) => {
+  const q = ctxInfo(msg)?.quotedMessage
+  return q?.conversation || q?.extendedTextMessage?.text || q?.imageMessage?.caption || ''
+}
+
+function getText(msg) {
+  const m = normalizeMessageContent(msg.message)
+  if (!m) return ''
+  return (
+    m.conversation ||
+    m.extendedTextMessage?.text ||
+    m.imageMessage?.caption ||
+    m.videoMessage?.caption ||
+    ''
+  )
+}
+
+// Ziele: @Erwähnungen, Antwort auf Nachricht oder Nummern als Argument
+function getTargets(msg, args) {
+  const info = ctxInfo(msg)
+  const set = new Set(info?.mentionedJid || [])
+  if (info?.participant) set.add(info.participant)
+  for (const a of args) {
+    if (a.startsWith('@')) continue
+    const num = a.replace(/\D/g, '')
+    if (num.length >= 7) set.add(`${num}@s.whatsapp.net`)
+  }
+  return [...set]
+}
+
+const NO_TARGET = warn('Wen meinst du? Markiere jemanden, antworte auf dessen Nachricht oder gib eine Nummer an.')
+
+const participantCmd = (action, label, icon) => async (args, { sock, msg, jid }) => {
+  const targets = getTargets(msg, args)
+  if (!targets.length) return NO_TARGET
+  const res = await sock.groupParticipantsUpdate(jid, targets, action)
+  const done = res.filter((r) => String(r.status) === '200').length
+  return frame(label, [`${icon} Erfolgreich: *${done}/${targets.length}*`])
+}
+
+const deleteQuietly = async (sock, jid, key) => {
+  try {
+    await sock.sendMessage(jid, { delete: key })
+  } catch {}
+}
+
+// ---------- YouTube-Download über yt-dlp (muss installiert sein, dazu ffmpeg) ----------
+async function ytFetch(input, kind) {
+  const dir = await mkdtemp(path.join(tmpdir(), 'wabot-'))
+  try {
+    const query = /^https?:\/\//i.test(input) ? input : `ytsearch1:${input}`
+
+    let info
+    try {
+      const { stdout } = await run(
+        YTDLP,
+        ['--no-playlist', '--skip-download', '--print', 'title', '--print', 'duration', '--print', 'webpage_url', query],
+        { timeout: 60_000 }
+      )
+      info = stdout.trim().split('\n')
+    } catch (err) {
+      if (err.code === 'ENOENT') throw userError('yt-dlp ist nicht installiert.')
+      console.error('yt-dlp info:', err.stderr || err.message)
+      throw userError('Nichts gefunden oder Video nicht abrufbar.')
+    }
+    const [title, durationRaw, url] = info
+    const duration = Number(durationRaw)
+    if (!(duration <= MAX_MINUTES * 60)) {
+      throw userError(`Zu lang oder Livestream (Limit: ${MAX_MINUTES} Minuten).`)
+    }
+
+    const out = path.join(dir, 'out.%(ext)s')
+    const args =
+      kind === 'audio'
+        ? ['--no-playlist', '-x', '--audio-format', 'mp3', '-o', out, url]
+        : [
+            '--no-playlist',
+            '-f', 'bv*[height<=480][ext=mp4]+ba[ext=m4a]/b[height<=480][ext=mp4]/b[height<=480]',
+            '--merge-output-format', 'mp4',
+            '--max-filesize', '60M',
+            '-o', out,
+            url,
+          ]
+    try {
+      await run(YTDLP, args, { timeout: 5 * 60_000, maxBuffer: 10 * 1024 * 1024 })
+    } catch (err) {
+      console.error('yt-dlp download:', err.stderr || err.message)
+      throw userError('Download fehlgeschlagen (Datei evtl. zu groß, oder ffmpeg fehlt).')
+    }
+
+    const file = (await readdir(dir)).find((f) => f.startsWith('out.'))
+    if (!file) throw userError('Download fehlgeschlagen.')
+    return { title, buffer: await readFile(path.join(dir, file)) }
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+}
+
+/**
+ * Eine WhatsApp-Session. Jede Session hat eigene Anmeldedaten, Sudo-Liste und Einstellungen.
+ * Besitzer der Session ist die verknüpfte Nummer selbst.
+ *
+ * onEvent(type, data):
+ *   'pairing'     { code }    Kopplungscode zum Eingeben in WhatsApp
+ *   'open'        { number }  Verbunden
+ *   'logout'      {}          In WhatsApp abgemeldet
+ *   'pair-failed' {}          Kopplung nicht abgeschlossen
+ */
+export function createSession({ id, dir, phone, onEvent = () => {} }) {
+  const authDir = path.join(dir, 'auth')
+  const sudoFile = path.join(dir, 'sudo.json')
+  const settingsFile = path.join(dir, 'settings.json')
+  mkdirSync(dir, { recursive: true })
+
+  const startedAt = Date.now() / 1000
+  let sock = null
+  let stopped = false
+  let status = 'starting'
+  let number = ''
+  let pairingRequested = false
+  let onlineTimer, reconnectTimer, pairTimer
+
+  // ---------- Besitzer: die verknüpfte Nummer (Nummer + LID) ----------
+  const OWNER_IDS = new Set()
+  const addOwner = (v) => {
+    if (v) OWNER_IDS.add(bare(v))
+  }
+
+  // ---------- Sudo-Liste: dürfen ALLES verwalten (der Session-Besitzer muss selbst aufpassen) ----------
+  let sudoSet = new Set()
+  try {
+    if (existsSync(sudoFile)) sudoSet = new Set(JSON.parse(readFileSync(sudoFile, 'utf8')))
+  } catch (err) {
+    console.error(`[${id}] sudo.json:`, err.message)
+  }
+  const saveSudo = () => writeFileSync(sudoFile, JSON.stringify([...sudoSet], null, 2))
+
+  // ---------- Einstellungen ----------
+  const scoped = () => ({ groups: false, private: false, chats: [] })
+  let settings = {
+    public: false,
+    online: false,
+    autoread: scoped(),
+    autotyping: scoped(),
+    antilink: {}, // { [gruppenJid]: 'delete' | 'kick' }
+  }
+  try {
+    if (existsSync(settingsFile)) settings = { ...settings, ...JSON.parse(readFileSync(settingsFile, 'utf8')) }
+  } catch (err) {
+    console.error(`[${id}] settings.json:`, err.message)
+  }
+  const saveSettings = () => writeFileSync(settingsFile, JSON.stringify(settings, null, 2))
+
+  const featureOn = (feature, jid) => {
+    const f = settings[feature]
+    return f.chats.includes(jid) || (jid.endsWith('@g.us') ? f.groups : f.private)
+  }
+
+  const scopedToggle = (feature, label) => async (args, { jid }) => {
+    const f = settings[feature]
+    const a = (args[0] || '').toLowerCase()
+    const b = (args[1] || '').toLowerCase()
+    const usage = warn(
+      `Nutzung:\n${PREFIX}${feature} on|off — nur dieser Chat\n${PREFIX}${feature} groups on|off — alle Gruppen\n${PREFIX}${feature} private on|off — alle Privatchats`
+    )
+    if (a === 'groups' || a === 'private') {
+      const s = parseState(b)
+      if (s === null) return usage
+      f[a] = s
+      saveSettings()
+      return ok(`${label} für ${a === 'groups' ? 'alle Gruppen' : 'alle Privatchats'}: *${b}*`)
+    }
+    const s = parseState(a)
+    if (s === null) return usage
+    f.chats = s ? [...new Set([...f.chats, jid])] : f.chats.filter((c) => c !== jid)
+    saveSettings()
+    return ok(`${label} in diesem Chat: *${a}*`)
+  }
+
+  // Merkt sich die IDs eigener Antworten, damit der Bot nie auf sich selbst reagiert
+  const sentIds = new Set()
+  async function send(s, jid, content, opts) {
+    const sent = await s.sendMessage(jid, content, opts)
+    if (sent?.key?.id) {
+      sentIds.add(sent.key.id)
+      if (sentIds.size > 500) sentIds.delete(sentIds.values().next().value)
+    }
+    return sent
+  }
+
+  // ---------- Gruppenbefehle ----------
+  const groupCommands = {
+    hidetag: async (args, { sock, msg, jid }) => {
+      const meta = await sock.groupMetadata(jid)
+      const text = args.join(' ') || quotedText(msg) || '📢'
+      await send(sock, jid, { text, mentions: meta.participants.map((p) => p.id) })
+      await deleteQuietly(sock, jid, msg.key)
+    },
+
+    tagall: async (args, { sock, msg, jid }) => {
+      const meta = await sock.groupMetadata(jid)
+      const head = args.join(' ') || quotedText(msg) || 'Alle Spieler zu den Waffen!'
+      const list = meta.participants.map((p) => `🗡️ @${bare(p.id)}`)
+      await send(sock, jid, {
+        text: frame('Ruf der Gilde', [`📢 ${head}`, '', ...list]),
+        mentions: meta.participants.map((p) => p.id),
+      })
+    },
+
+    admins: async (args, { sock, jid }) => {
+      const meta = await sock.groupMetadata(jid)
+      const admins = meta.participants.filter((p) => p.admin)
+      const list = admins.map((p) => `👑 @${bare(p.id)}`)
+      await send(sock, jid, {
+        text: frame('Gildenführer', [`📢 ${args.join(' ') || 'Die Anführer werden gerufen!'}`, '', ...list]),
+        mentions: admins.map((p) => p.id),
+      })
+    },
+
+    kick: participantCmd('remove', 'Verbannt', '🚪'),
+    add: participantCmd('add', 'Rekrutiert', '🤝'),
+    promote: participantCmd('promote', 'Befördert', '👑'),
+    demote: participantCmd('demote', 'Degradiert', '⬇️'),
+
+    link: async (args, { sock, jid }) => {
+      const code = await sock.groupInviteCode(jid)
+      return frame('Einladung', [`🔗 https://chat.whatsapp.com/${code}`])
+    },
+
+    revoke: async (args, { sock, jid }) => {
+      const code = await sock.groupRevokeInvite(jid)
+      return frame('Neuer Schlüssel', ['♻️ Link zurückgesetzt:', `🔗 https://chat.whatsapp.com/${code}`])
+    },
+
+    lock: async (args, { sock, jid }) => {
+      await sock.groupSettingUpdate(jid, 'announcement')
+      return frame('Gilde versiegelt', ['🔒 Nur noch Admins dürfen schreiben.'])
+    },
+    unlock: async (args, { sock, jid }) => {
+      await sock.groupSettingUpdate(jid, 'not_announcement')
+      return frame('Gilde geöffnet', ['🔓 Alle dürfen wieder schreiben.'])
+    },
+
+    setname: async (args, { sock, jid }) => {
+      if (!args.length) return warn(`Nutzung: ${PREFIX}setname <neuer Name>`)
+      await sock.groupUpdateSubject(jid, args.join(' '))
+      return ok('Gruppenname geändert.')
+    },
+    setdesc: async (args, { sock, jid }) => {
+      await sock.groupUpdateDescription(jid, args.join(' '))
+      return ok('Beschreibung geändert.')
+    },
+
+    groupinfo: async (args, { sock, jid }) => {
+      const m = await sock.groupMetadata(jid)
+      const admins = m.participants.filter((p) => p.admin).length
+      return frame(m.subject, [
+        `👥 Mitglieder: *${m.participants.length}*`,
+        `👑 Admins: *${admins}*`,
+        `📅 Gegründet: *${new Date(m.creation * 1000).toLocaleDateString('de-DE')}*`,
+        `${m.announce ? '🔒' : '🔓'} Schreiben: *${m.announce ? 'nur Admins' : 'alle'}*`,
+        ...(m.desc ? ['', `📜 ${m.desc}`] : []),
+      ])
+    },
+
+    del: async (args, { sock, msg, jid }) => {
+      const info = ctxInfo(msg)
+      if (!info?.stanzaId) return warn('Antworte auf die Nachricht, die gelöscht werden soll.')
+      const mine = [bare(sock.user?.id), bare(sock.user?.lid)].includes(bare(info.participant))
+      await sock.sendMessage(jid, {
+        delete: { remoteJid: jid, fromMe: mine, id: info.stanzaId, participant: info.participant },
+      })
+      await deleteQuietly(sock, jid, msg.key)
+    },
+
+    antilink: (args, { jid }) => {
+      const a = (args[0] || '').toLowerCase()
+      if (a === 'on') settings.antilink[jid] = 'delete'
+      else if (a === 'kick') settings.antilink[jid] = 'kick'
+      else if (a === 'off') delete settings.antilink[jid]
+      else {
+        const now = settings.antilink[jid]
+        return warn(
+          `Nutzung:\n${PREFIX}antilink on — Links löschen\n${PREFIX}antilink kick — löschen + Sender entfernen\n${PREFIX}antilink off — aus\n\nAktuell: *${now === 'kick' ? 'kick' : now ? 'löschen' : 'aus'}*`
+        )
+      }
+      saveSettings()
+      return frame('Antilink', [
+        a === 'off'
+          ? '🔓 Links sind in dieser Gruppe wieder erlaubt.'
+          : `🛡️ Aktiv: ${a === 'kick' ? 'Link löschen und Sender entfernen' : 'Links werden gelöscht'}.`,
+        '_Admins, Besitzer und Sudo sind ausgenommen. Der Bot braucht Admin-Rechte._',
+      ])
+    },
+  }
+
+  const GROUP_ONLY = new Set(Object.keys(groupCommands))
+
+  // Leer = Besitzer UND Sudo dürfen alles. Hier Befehle eintragen, die nur der Besitzer darf.
+  const OWNER_ONLY = new Set([])
+
+  // Das dürfen Fremde im öffentlichen Modus
+  const PUBLIC_ALLOWED = new Set(['help', 'ping', 'time', 'echo', 'play', 'video', 'ytmp3', 'ytmp4', 'groupinfo'])
+
+  // ---------- Befehle ----------
+  const commands = {
+    help: () => {
+      const p = PREFIX
+      return [
+        `⚔️ *KIRITO-BOT* ⚔️`,
+        '_Der schwarze Schwertkämpfer_',
+        LINE,
+        '🗡️ *ALLGEMEIN*',
+        `› ${p}ping — Reaktionszeit`,
+        `› ${p}time — Uhrzeit`,
+        `› ${p}echo <text> — Text wiederholen`,
+        `› ${p}help — dieses Menü`,
+        `› ${p}ban <nummer> — Prank-Nachricht`,
+        '',
+        '🎵 *MEDIEN*',
+        `› ${p}play <suche/link> — MP3 von YouTube`,
+        `› ${p}video <suche/link> — MP4 von YouTube`,
+        `› ${p}ytmp3 / ${p}ytmp4 <link> — wie oben`,
+        '',
+        '⚙️ *EINSTELLUNGEN (Besitzer & Sudo)*',
+        `› ${p}autoread on|off — Chat automatisch lesen`,
+        `› ${p}autoread groups|private on|off — alle Gruppen / Privatchats`,
+        `› ${p}autotyping on|off — "schreibt ..." anzeigen (gleiche Optionen)`,
+        `› ${p}online on|off — immer online`,
+        `› ${p}public on|off — Bot für alle öffnen`,
+        `› ${p}settings — aktueller Status`,
+        '',
+        '🛡️ *GRUPPE*',
+        `› ${p}hidetag [text] — alle unsichtbar taggen`,
+        `› ${p}tagall [text] — alle sichtbar taggen`,
+        `› ${p}admins [text] — Admins taggen`,
+        `› ${p}groupinfo — Infos zur Gruppe`,
+        `› ${p}link / ${p}revoke — Einladungslink`,
+        `› ${p}del — Antwort auf Nachricht löscht sie`,
+        `› ${p}antilink on|kick|off — Links verbieten`,
+        '',
+        '👑 *VERWALTUNG*',
+        `› ${p}kick / ${p}add — verbannen / rekrutieren`,
+        `› ${p}promote / ${p}demote — Admin geben / nehmen`,
+        `› ${p}lock / ${p}unlock — Schreibrechte`,
+        `› ${p}setname / ${p}setdesc — Name / Beschreibung`,
+        `› ${p}sudo add|del|list — Verbündete mit Vollzugriff`,
+        LINE,
+        '🖤 _Link Start!_',
+      ].join('\n')
+    },
+
+    ping: async (args, { sock, msg, jid }) => {
+      const start = Date.now()
+      const sent = await send(sock, jid, { text: '⚔️ Switch!' }, { quoted: msg })
+      const ms = Date.now() - start
+      const text = frame('Pong', [`⏱️ Reaktionszeit: *${ms} ms*`, hpBar(ms)])
+      try {
+        await sock.sendMessage(jid, { text, edit: sent.key })
+      } catch {
+        await send(sock, jid, { text })
+      }
+    },
+
+    time: () =>
+      frame('Uhrzeit', [
+        `🕒 ${new Date().toLocaleString('de-DE', { timeZone: 'Europe/Berlin', dateStyle: 'full', timeStyle: 'medium' })}`,
+      ]),
+
+    echo: (args) => (args.length ? args.join(' ') : warn('Nichts zum Wiederholen.')),
+
+    play: async (args, { sock, msg, jid }) => {
+      const q = args.join(' ').trim()
+      if (!q) return warn(`Nutzung: ${PREFIX}play <Suchbegriff oder YouTube-Link>`)
+      await send(sock, jid, { text: '🎵 Suche läuft ... _Link Start!_' }, { quoted: msg })
+      const { title, buffer } = await ytFetch(q, 'audio')
+      await send(sock, jid, { audio: buffer, mimetype: 'audio/mpeg', fileName: `${title}.mp3` }, { quoted: msg })
+      return frame('Jetzt läuft', [`🎵 ${title}`])
+    },
+
+    video: async (args, { sock, msg, jid }) => {
+      const q = args.join(' ').trim()
+      if (!q) return warn(`Nutzung: ${PREFIX}video <Suchbegriff oder YouTube-Link>`)
+      await send(sock, jid, { text: '🎬 Suche läuft ... _Link Start!_' }, { quoted: msg })
+      const { title, buffer } = await ytFetch(q, 'video')
+      await send(sock, jid, { video: buffer, mimetype: 'video/mp4', caption: frame('Video', [`🎬 ${title}`]) }, { quoted: msg })
+    },
+
+    ytmp3: (args, ctx) => commands.play(args, ctx),
+    ytmp4: (args, ctx) => commands.video(args, ctx),
+
+    ban: async (args, { sock }) => {
+      const num = (args[0] || '').replace(/\D/g, '')
+      if (num.length < 7 || num.length > 15) return warn(`Nutzung: ${PREFIX}ban 491701234567`)
+
+      const [res] = (await sock.onWhatsApp(`${num}@s.whatsapp.net`)) || []
+      if (!res?.exists) return warn('Diese Nummer ist nicht bei WhatsApp.')
+
+      const prankText = [
+        '⚠️ *KIRITO-BOT – PRANK-MELDUNG* ⚠️',
+        '',
+        'Hey! 😂',
+        '',
+        'Du wurdest gerade für einen Moment',
+        'vom Kirito-Bot virtuell gebannt!',
+        '',
+        'Keine Sorge: Das ist nur ein Spaß.',
+        'Dein WhatsApp-Konto ist NICHT gesperrt. 🖤',
+        '',
+        '⚔️ _Link Start!_',
+      ].join('\n')
+
+      await send(sock, res.jid, { text: prankText })
+      return ok(`Spaßnachricht an ${num} gesendet.`)
+    },
+
+    sudo: async (args, { sock, msg }) => {
+      const action = (args[0] || '').toLowerCase()
+      const rest = args.slice(1)
+
+      if (action === 'list') {
+        if (!sudoSet.size) return frame('Verbündete', ['Noch niemand freigeschaltet.'])
+        return frame('Verbündete', [...sudoSet].map((id) => `🗡️ ${id}`))
+      }
+
+      if (action === 'add' || action === 'del') {
+        const targets = getTargets(msg, rest).map(bare).filter((x) => !OWNER_IDS.has(x))
+        if (!targets.length) return NO_TARGET
+        const all = new Set(targets)
+        for (const t of targets) {
+          const lid = await resolveLid(sock, `${t}@s.whatsapp.net`)
+          if (lid) all.add(bare(lid))
+        }
+        for (const t of all) action === 'add' ? sudoSet.add(t) : sudoSet.delete(t)
+        saveSudo()
+        return action === 'add'
+          ? frame('Neuer Verbündeter', [`🤝 ${targets.length} Nutzer freigeschaltet (Vollzugriff).`])
+          : frame('Bündnis beendet', [`🗑️ ${targets.length} Nutzer entfernt.`])
+      }
+
+      return warn(`Nutzung: ${PREFIX}sudo add|del|list [@person / Antwort / Nummer]`)
+    },
+
+    autoread: scopedToggle('autoread', 'Autoread'),
+    autotyping: scopedToggle('autotyping', 'Autotyping'),
+
+    online: async (args, { sock }) => {
+      const s = parseState((args[0] || '').toLowerCase())
+      if (s === null) return warn(`Nutzung: ${PREFIX}online on|off`)
+      settings.online = s
+      saveSettings()
+      try {
+        await sock.sendPresenceUpdate(s ? 'available' : 'unavailable')
+      } catch {}
+      return s
+        ? frame('Wachsam', ['🟢 Der Bot bleibt jetzt dauerhaft online.'])
+        : frame('Ruhemodus', ['⚫ Der Bot zeigt sich nicht mehr als online.'])
+    },
+
+    public: (args) => {
+      const s = parseState((args[0] || '').toLowerCase())
+      if (s === null) return warn(`Nutzung: ${PREFIX}public on|off`)
+      settings.public = s
+      saveSettings()
+      return s
+        ? frame('Tore geöffnet', ['🌍 Jeder darf jetzt die freigegebenen Skills nutzen.'])
+        : frame('Tore geschlossen', ['🔒 Nur Besitzer und Sudo.'])
+    },
+
+    settings: () => {
+      const yn = (v) => (v ? '✅' : '❌')
+      const line = (name, f) => `${name}: Gruppen ${yn(f.groups)} · Privat ${yn(f.private)} · Einzelchats *${f.chats.length}*`
+      return frame('Status', [
+        `🌍 Öffentlich: ${yn(settings.public)}`,
+        `🟢 Immer online: ${yn(settings.online)}`,
+        line('👁️ Autoread', settings.autoread),
+        line('⌨️ Autotyping', settings.autotyping),
+        `🛡️ Antilink aktiv in *${Object.keys(settings.antilink).length}* Gruppen`,
+        `🗡️ Sudo-Nutzer: *${sudoSet.size}*`,
+      ])
+    },
+
+    ...groupCommands,
+  }
+
+  // ---------- Berechtigung: 'owner', 'sudo', 'public' oder null ----------
+  function getRole(msg) {
+    const key = msg.key
+    const chat = key.remoteJid
+    if (!chat || chat === 'status@broadcast') return null
+
+    const isGroup = chat.endsWith('@g.us')
+    const ids = (
+      isGroup
+        ? [key.participant, key.participantAlt]
+        : [chat, key.remoteJidAlt, key.participant, key.participantAlt]
+    )
+      .filter(Boolean)
+      .map(bare)
+
+    if (key.fromMe) return 'owner'
+    if (ids.some((x) => OWNER_IDS.has(x))) return 'owner'
+    if (ids.some((x) => sudoSet.has(x))) return 'sudo'
+    if (settings.public) return 'public'
+    return null
+  }
+
+  // ---------- Antilink: true = Nachricht wurde behandelt ----------
+  async function antilinkCheck(s, msg) {
+    const jid = msg.key.remoteJid
+    if (!jid?.endsWith('@g.us') || msg.key.fromMe) return false
+    const mode = settings.antilink[jid]
+    if (!mode) return false
+
+    const text = getText(msg)
+    if (!LINK_RE.test(text)) return false
+    if (text.trim().startsWith(PREFIX)) return false
+
+    const role = getRole(msg)
+    if (role === 'owner' || role === 'sudo') return false
+
+    const senderIds = [msg.key.participant, msg.key.participantAlt].filter(Boolean).map(bare)
+
+    try {
+      const meta = await s.groupMetadata(jid)
+      const isAdmin = meta.participants.some(
+        (p) =>
+          p.admin &&
+          [p.id, p.lid, p.phoneNumber].filter(Boolean).map(bare).some((x) => senderIds.includes(x))
+      )
+      if (isAdmin) return false
+    } catch (err) {
+      console.error(`[${id}] antilink groupMetadata:`, err.message)
+      return false
+    }
+
+    try {
+      await s.sendMessage(jid, { delete: msg.key })
+      if (mode === 'kick' && msg.key.participant) {
+        await s.groupParticipantsUpdate(jid, [msg.key.participant], 'remove')
+        await send(s, jid, {
+          text: frame('Antilink', [`🚪 @${bare(msg.key.participant)} wurde wegen eines Links entfernt.`]),
+          mentions: [msg.key.participant],
+        })
+      } else {
+        await send(s, jid, {
+          text: warn(`@${bare(msg.key.participant)} hier sind keine Links erlaubt.`),
+          mentions: msg.key.participant ? [msg.key.participant] : [],
+        })
+      }
+    } catch (err) {
+      console.error(`[${id}] antilink (Bot braucht Admin-Rechte):`, err.message)
+    }
+    return true
+  }
+
+  // ---------- Verbindung ----------
+  const clearTimers = () => {
+    clearInterval(onlineTimer)
+    clearTimeout(reconnectTimer)
+    clearTimeout(pairTimer)
+  }
+
+  function stop() {
+    stopped = true
+    status = 'stopped'
+    clearTimers()
+    try {
+      sock?.end(undefined)
+    } catch {}
+  }
+
+  // Meldet das Gerät in WhatsApp ab und stoppt die Session
+  async function logout() {
+    stopped = true
+    status = 'stopped'
+    clearTimers()
+    try {
+      await sock?.logout()
+    } catch {}
+    try {
+      sock?.end(undefined)
+    } catch {}
+  }
+
+  async function start() {
+    if (stopped) return
+    const { state, saveCreds } = await useMultiFileAuthState(authDir)
+    const { version } = await fetchLatestBaileysVersion()
+    if (stopped) return
+
+    addOwner(state.creds.me?.id)
+    addOwner(state.creds.me?.lid)
+
+    const s = makeWASocket({
+      version,
+      auth: state,
+      logger,
+      browser: Browsers.ubuntu('Chrome'),
+      markOnlineOnConnect: settings.online,
+    })
+    sock = s
+
+    s.ev.on('creds.update', saveCreds)
+
+    s.ev.on('connection.update', async ({ connection, lastDisconnect, qr }) => {
+      // Noch nicht verknüpft: statt QR-Code einen Kopplungscode anfordern
+      if (qr && !state.creds.me && phone && !pairingRequested) {
+        pairingRequested = true
+        status = 'pairing'
+        try {
+          const code = await s.requestPairingCode(phone)
+          onEvent('pairing', { code: String(code).match(/.{1,4}/g).join('-') })
+          pairTimer = setTimeout(() => {
+            if (!state.creds.me && !stopped) {
+              stop()
+              onEvent('pair-failed', {})
+            }
+          }, PAIR_TIMEOUT_MS)
+        } catch (err) {
+          console.error(`[${id}] Kopplungscode:`, err.message)
+          stop()
+          onEvent('pair-failed', { reason: err.message })
+        }
+      }
+
+      if (connection === 'open') {
+        clearTimeout(pairTimer)
+        status = 'open'
+        number = bare(s.user?.id)
+        addOwner(s.user?.id)
+        addOwner(s.user?.lid)
+        resolveLid(s, `${number}@s.whatsapp.net`).then(addOwner)
+        console.log(`⚔️  [${id}] Link Start! Verbunden als ${number}`)
+
+        clearInterval(onlineTimer)
+        if (settings.online) s.sendPresenceUpdate('available').catch(() => {})
+        onlineTimer = setInterval(() => {
+          if (settings.online) s.sendPresenceUpdate('available').catch(() => {})
+        }, 30_000)
+
+        onEvent('open', { number })
+      }
+
+      if (connection === 'close') {
+        clearInterval(onlineTimer)
+        if (stopped) return
+        const code = lastDisconnect?.error?.output?.statusCode
+
+        if (code === DisconnectReason.loggedOut) {
+          stopped = true
+          status = 'stopped'
+          clearTimeout(pairTimer)
+          onEvent('logout', {})
+          return
+        }
+        if (!state.creds.me) {
+          // Kopplung wurde nie abgeschlossen
+          stopped = true
+          status = 'stopped'
+          clearTimeout(pairTimer)
+          onEvent('pair-failed', {})
+          return
+        }
+
+        status = 'reconnecting'
+        console.log(`🔄 [${id}] Verbindung getrennt (Code ${code}), verbinde neu ...`)
+        reconnectTimer = setTimeout(() => start().catch((e) => console.error(`[${id}]`, e)), 3000)
+      }
+    })
+
+    s.ev.on('messages.upsert', async ({ messages, type }) => {
+      if (type !== 'notify' && type !== 'append') return
+
+      for (const msg of messages) {
+        try {
+          if (!msg.message || sentIds.has(msg.key.id)) continue
+
+          const ts = Number(msg.messageTimestamp) || 0
+          if (ts && ts < startedAt - 30) continue
+
+          if (DEBUG) {
+            console.log(`[${id}] Nachricht:`, type, 'fromMe=' + !!msg.key.fromMe, msg.key.remoteJid, Object.keys(msg.message).join(','))
+          }
+
+          // Autoread / Autotyping (nur bei Nachrichten anderer)
+          const chatJid = msg.key.remoteJid
+          if (!msg.key.fromMe && chatJid && chatJid !== 'status@broadcast') {
+            if (featureOn('autoread', chatJid)) s.readMessages([msg.key]).catch(() => {})
+            if (featureOn('autotyping', chatJid)) {
+              s.sendPresenceUpdate('composing', chatJid).catch(() => {})
+              setTimeout(() => s.sendPresenceUpdate('paused', chatJid).catch(() => {}), 3000)
+            }
+          }
+
+          if (await antilinkCheck(s, msg)) continue
+
+          const role = getRole(msg)
+          if (!role) continue
+
+          const text = getText(msg).trim()
+          if (!text.startsWith(PREFIX)) continue
+
+          const [rawName, ...args] = text.slice(PREFIX.length).split(/\s+/)
+          const name = rawName.toLowerCase()
+          const handler = commands[name]
+          const jid = msg.key.remoteJid
+          const isGroup = jid.endsWith('@g.us')
+
+          console.log(`⚔️  [${id}] [${role}] ${PREFIX}${name}`)
+
+          if (!handler) {
+            await send(s, jid, { text: `❓ Unbekannter Skill. ${PREFIX}help zeigt dein Menü.` }, { quoted: msg })
+            continue
+          }
+
+          if (OWNER_ONLY.has(name) && role !== 'owner') {
+            await send(s, jid, { text: '🔒 Das darf nur der schwarze Schwertkämpfer (Besitzer).' }, { quoted: msg })
+            continue
+          }
+
+          if (role === 'public' && !PUBLIC_ALLOWED.has(name)) {
+            await send(s, jid, { text: '🔒 Dieser Skill ist im öffentlichen Modus nicht verfügbar.' }, { quoted: msg })
+            continue
+          }
+
+          if (GROUP_ONLY.has(name) && !isGroup) {
+            await send(s, jid, { text: '🏰 Dieser Skill funktioniert nur in Gruppen.' }, { quoted: msg })
+            continue
+          }
+
+          const reply = await handler(args, { sock: s, msg, jid, role })
+          if (reply) await send(s, jid, { text: reply }, { quoted: msg })
+        } catch (err) {
+          console.error(`[${id}] Fehler bei Nachricht:`, err)
+          try {
+            await send(
+              s,
+              msg.key.remoteJid,
+              {
+                text: err.user
+                  ? `❌ ${err.message}`
+                  : '❌ Der Skill ist fehlgeschlagen. Bei Gruppenaktionen braucht der Bot Admin-Rechte.',
+              },
+              { quoted: msg }
+            )
+          } catch {}
+        }
+      }
+    })
+  }
+
+  return {
+    id,
+    phone,
+    start,
+    stop,
+    logout,
+    get status() {
+      return status
+    },
+    get number() {
+      return number
+    },
+  }
+}
