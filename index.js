@@ -179,6 +179,37 @@ async function ytFetch(input, kind) {
   }
 }
 
+ban: async (args, { sock, msg }) => {
+  const number = (args[0] || '').replace(/\D/g, '')
+
+  if (number.length < 7 || number.length > 15) {
+    return warn(`Nutzung: ${PREFIX}ban 491701234567`)
+  }
+
+  const jid = `${number}@s.whatsapp.net`
+
+  const prankText = `
+⚠️ *KIRITO-BOT – PRANK-MELDUNG* ⚠️
+
+Hey! 😂
+
+Du wurdest gerade für einen Moment
+vom Kirito-Bot virtuell gebannt!
+
+Keine Sorge:
+Das ist nur ein Spaß. Dein WhatsApp-
+Konto ist NICHT gesperrt. 🖤
+
+⚔️ _Link Start!_
+`
+
+  await sock.sendMessage(jid, {
+    text: prankText
+  })
+
+  return ok(`Spaßnachricht an ${number} gesendet.`)
+},
+
 // ---------- Gruppenbefehle (nur in Gruppen, Bot braucht dafür meist Admin-Rechte) ----------
 const groupCommands = {
   // Unsichtbarer Tag: alle werden benachrichtigt, niemand sieht eine Liste
