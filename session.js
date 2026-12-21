@@ -155,6 +155,48 @@ async function ytFetch(input, kind) {
   }
 }
 
+// ---------- Übersetzer (ohne API-Key) ----------
+const LANG_ALIASES = { jp: 'ja', cn: 'zh-CN', zh: 'zh-CN', kr: 'ko', gr: 'el', cz: 'cs', ua: 'uk', dk: 'da', se: 'sv', br: 'pt' }
+const LANGS = new Set(
+  ('af sq am ar hy az eu be bn bs bg ca ceb zh-cn zh-tw co hr cs da nl en eo et fi fr fy gl ka de el gu ht ha haw he iw ' +
+    'hi hmn hu is ig id ga it ja jv kn kk km ko ku ky lo la lv lt lb mk mg ms ml mt mi mr mn my ne no ny ps fa pl pt pa ro ru ' +
+    'sm gd sr st sn sd si sk sl so es su sw sv tl tg ta te th tr uk ur uz vi cy xh yi yo zu').split(' ')
+)
+const normLang = (l) => {
+  const x = (l || '').toLowerCase()
+  if (LANG_ALIASES[x]) return LANG_ALIASES[x]
+  return x === 'zh-cn' ? 'zh-CN' : x === 'zh-tw' ? 'zh-TW' : x
+}
+const isLang = (l) => l.toLowerCase() === 'auto' || LANGS.has(normLang(l).toLowerCase())
+
+async function translateText(text, from, to) {
+  try {
+    const url =
+      'https://translate.googleapis.com/translate_a/single?client=gtx&dt=t' +
+      `&sl=${encodeURIComponent(from)}&tl=${encodeURIComponent(to)}&q=${encodeURIComponent(text)}`
+    const res = await fetch(url, { signal: AbortSignal.timeout(15_000) })
+    if (!res.ok) throw new Error(`HTTP ${res.status}`)
+    const data = await res.json()
+    const out = (data[0] || []).map((p) => p[0]).join('')
+    if (out) return { text: out, from: data[2] || from }
+  } catch (err) {
+    console.error('translate (google):', err.message)
+  }
+
+  // Fallback: MyMemory (maximal ca. 500 Zeichen pro Anfrage)
+  try {
+    const pair = `${from === 'auto' ? 'Autodetect' : from}|${to}`
+    const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(text.slice(0, 500))}&langpair=${encodeURIComponent(pair)}`
+    const res = await fetch(url, { signal: AbortSignal.timeout(15_000) })
+    const data = await res.json()
+    const out = data?.responseData?.translatedText
+    if (out) return { text: out, from }
+  } catch (err) {
+    console.error('translate (mymemory):', err.message)
+  }
+  throw userError('Übersetzung fehlgeschlagen. Versuche es später erneut.')
+}
+
 /**
  * Eine WhatsApp-Session. Jede Session hat eigene Anmeldedaten, Sudo-Liste und Einstellungen.
  * Besitzer der Session ist die verknüpfte Nummer selbst.
@@ -359,7 +401,7 @@ export function createSession({ id, dir, phone, onEvent = () => {} }) {
   const OWNER_ONLY = new Set([])
 
   // Das dürfen Fremde im öffentlichen Modus
-  const PUBLIC_ALLOWED = new Set(['help', 'ping', 'time', 'echo', 'play', 'video', 'ytmp3', 'ytmp4', 'groupinfo'])
+  const PUBLIC_ALLOWED = new Set(['help', 'ping', 'time', 'echo', 'play', 'video', 'ytmp3', 'ytmp4', 'translate', 'tr', 'groupinfo'])
 
   // ---------- Befehle ----------
   const commands = {
@@ -380,6 +422,7 @@ export function createSession({ id, dir, phone, onEvent = () => {} }) {
         `› ${p}play <suche/link> — MP3 von YouTube`,
         `› ${p}video <suche/link> — MP4 von YouTube`,
         `› ${p}ytmp3 / ${p}ytmp4 <link> — wie oben`,
+        `› ${p}translate <von> <nach> — Antwort auf Nachricht übersetzen (z. B. ${p}translate jp de)`,
         '',
         '⚙️ *EINSTELLUNGEN (Besitzer & Sudo)*',
         `› ${p}autoread on|off — Chat automatisch lesen`,
@@ -447,6 +490,31 @@ export function createSession({ id, dir, phone, onEvent = () => {} }) {
 
     ytmp3: (args, ctx) => commands.play(args, ctx),
     ytmp4: (args, ctx) => commands.video(args, ctx),
+
+    // !translate jp de (auf Nachricht antworten) | !translate de (Quelle automatisch) | !translate en de Text
+    translate: async (args, { msg }) => {
+      const langs = []
+      let i = 0
+      while (i < args.length && langs.length < 2 && isLang(args[i])) langs.push(normLang(args[i++]))
+
+      if (!langs.length) {
+        return warn(
+          `Nutzung:\nAntworte auf eine Nachricht mit\n${PREFIX}translate jp de — von Japanisch nach Deutsch\n${PREFIX}translate de — Sprache automatisch erkennen\n\nOder direkt: ${PREFIX}translate en de Hello world`
+        )
+      }
+      const [from, to] = langs.length === 2 ? langs : ['auto', langs[0]]
+      if (to === 'auto') return warn('Die Zielsprache darf nicht "auto" sein.')
+
+      const text = (args.slice(i).join(' ') || quotedText(msg)).trim()
+      if (!text) {
+        return warn('Antworte auf die Nachricht, die übersetzt werden soll, oder schreibe den Text hinter die Sprachen.')
+      }
+
+      const r = await translateText(text.slice(0, 3000), from, to)
+      const head = from === 'auto' ? `Erkannt: ${r.from}` : from
+      return frame('Übersetzer', [`🌐 ${head} → ${to}`, '', r.text])
+    },
+    tr: (args, ctx) => commands.translate(args, ctx),
 
     ban: async (args, { sock }) => {
       const num = (args[0] || '').replace(/\D/g, '')
