@@ -12,6 +12,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 const run = promisify(execFile)
 
@@ -19,10 +20,10 @@ const run = promisify(execFile)
 // 🔑 HIER DEINEN VERIPHONE-API-KEY EINTRAGEN (zwischen die Anführungszeichen)
 // Key holen: https://veriphone.io (Registrieren -> Dashboard)
 // ============================================================
-const VERIPHONE_KEY = '6F8511966AC64D949EBFB7941B8F32C1'
+const VERIPHONE_KEY = 'HIER_DEIN_KEY_EINTRAGEN'
 
 // 🔑 Key für Ban-Check und Einspruch (baron0.com)
-const BANCHECK_KEY = 'bk_v1_LEQw72qWid0k6g11t232I-Ga6qcTX6OugSk0OnAeuGc-TNgZ7R68TjBrvGq0WIFYEqsxE0zPIPIIRaj9xgOmV_XHmU8NBJBMilMFSLpQclHt3gsHZK3x72dII4mk9lpNfZZByY7vLd95eOdRaBhxVVNe42Wn5donWCUt7wYBeisDZLEzqmp38G62Zg9wTOpVyY_Urlz6H5fgaSVkEPHsdkhvhcEjd2clgDwzgzFwqIrLSdiBYHTdgjwSFpr33dU244H2yThWlPt962raD3jCHAn8c9cAtJDpEFmu9wGxUbZtr5uAecZ6RHECWGkdvQyA20n0eJxRiioHE67bYIh5wTVOt_mfxUMRgqJTprocFNjTAPsF6JrmrlleoJj74P_HJwXD_WBBRCNTLKf6JZwGluNGJU1ipPgHpYJ2PJOlPZ0uOm2D646XmhJB5ImgO_rXACrvudJCB3yXPAY60qS16ha-0e_5bU_eeNNUAuwcP6ztAkVEusd6B_txP-vA_RfkLC-P7rcKHKwxWZt0lLGtV_GwKRV53RL_lz7fUwFE9-_SN2hdOpotVgQny1s7Z5KeTT1WAnhN3aVaAw'
+const BANCHECK_KEY = 'HIER_DEIN_BANCHECK_KEY_EINTRAGEN'
 // ============================================================
 
 // Nicht process.env.PREFIX: Termux setzt diese Variable selbst (auf den Installationspfad)
@@ -304,7 +305,8 @@ const BANCHECK_API_BASE = 'https://baron0.com'
 const APPEAL_FIELD = 'message'
 // Kurzer, sachlicher Text. {NUMBER} wird durch die Nummer ersetzt.
 const APPEAL_TEXT =
-  'Hallo WhatsApp-Supportteam, meine Nummer wurde versehentlich gesperrt. Ich habe vergessen, die Funktion „Wer kann mich zu Gruppen hinzufügen“ zu deaktivieren und sie nur auf meine Kontakte zu beschränken. Dann haben mich anonyme Personen zu Gruppen hinzugefügt und mich zum Moderator gemacht, ohne dass ich das wollte oder sogar ohne meine Zustimmung zum Hinzufügen  Ich habe mich in diese Gruppen aufgenommen, und diese anonymen Personen haben Pornobilder und Pornovideos gepostet. Danach haben sie die Gruppen gemeldet, bis WhatsApp meine digitalen Nummern ohne meine Zustimmung aus dem Dienst verbannt hat. Anonymous verwendet gefälschte Nummern, die nicht echt sind, wie SIM-Karten. Das bitten wir Sie  Ich verstehe, was passiert ist, denn ich wollte nie zu diesen Pornogruppen hinzugefügt werden. Bitte entsperren Sie meine Nummer von WhatsApp, damit ich die Funktion „Wer kann mich zu Gruppen hinzufügen“ aktivieren und sie nur zu meinen Kontakten machen und auch WhatsApp verwenden und mit meiner Familie kommunizieren können. Ein Mann  hatte mir mit einem Verbot gedroht und dieses wurde offenbar umgesetzt.  Sie können eine Nachricht mit einem modifizierten WhatsApp per Fake-Chat schreiben und melden.  Ich habe das auf YouTube gefunden und ich denke, dass viele Leute das auch umsetzen... Bitte entsperren Sie mein Konto ;)Meine Nummer ist: {NUMBER}'
+  'Hello WhatsApp Support, my number {NUMBER} was banned. I believe this is a mistake and I did not knowingly ' +
+  'violate the Terms of Service. Please review my account and restore access. Thank you.'
 
 // Pro Nummer nur ein Einspruch pro Stunde (kein Dauerfeuer)
 const APPEAL_COOLDOWN_MS = 60 * 60_000
@@ -590,6 +592,55 @@ async function resolvePn(sock, jid) {
 // Per Befehl (!newsession) gestartete Sessions: id -> Session
 const liveSessions = new Map()
 
+// ---------- Per Befehl erstellte Sessions merken und nach einem Neustart wieder starten ----------
+// Die Liste liegt als cmd-sessions.json neben dieser Datei.
+const REGISTRY_FILE = fileURLToPath(new URL('./cmd-sessions.json', import.meta.url))
+const readRegistry = () => {
+  try {
+    return JSON.parse(readFileSync(REGISTRY_FILE, 'utf8'))
+  } catch {
+    return []
+  }
+}
+const writeRegistry = (list) => {
+  try {
+    writeFileSync(REGISTRY_FILE, JSON.stringify(list, null, 2))
+  } catch (err) {
+    console.error('cmd-sessions.json:', err.message)
+  }
+}
+const registryAdd = (entry) => writeRegistry([...readRegistry().filter((e) => e.id !== entry.id), entry])
+const registryRemove = (id) => writeRegistry(readRegistry().filter((e) => e.id !== id))
+
+// Wird beim ersten createSession-Aufruf einmal ausgeführt (also beim Start des Bots)
+let commandSessionsRestored = false
+function restoreCommandSessions(skipId) {
+  if (commandSessionsRestored) return
+  commandSessionsRestored = true
+  for (const entry of readRegistry()) {
+    if (entry.id === skipId || liveSessions.has(entry.id)) continue
+    if (!existsSync(path.join(entry.dir, 'auth', 'creds.json'))) {
+      registryRemove(entry.id)
+      continue
+    }
+    const child = createSession({
+      id: entry.id,
+      dir: entry.dir,
+      phone: entry.phone || undefined,
+      onEvent: (type, data) => {
+        if (type === 'open') console.log(`⚔️  [${entry.id}] wiederhergestellt als +${data.number}`)
+        if (type === 'logout' || type === 'pair-failed') {
+          liveSessions.delete(entry.id)
+          registryRemove(entry.id)
+          rm(entry.dir, { recursive: true, force: true }).catch(() => {})
+        }
+      },
+    })
+    liveSessions.set(entry.id, child)
+    child.start().catch((err) => console.error(`[${entry.id}] Wiederherstellung fehlgeschlagen:`, err))
+  }
+}
+
 /**
  * Eine WhatsApp-Session. Jede Session hat eigene Anmeldedaten, Sudo-Liste und Einstellungen.
  * Besitzer der Session ist die verknüpfte Nummer selbst.
@@ -607,6 +658,8 @@ export function createSession({ id, dir, phone, onEvent = () => {} }) {
   const sudoFile = path.join(dir, 'sudo.json')
   const settingsFile = path.join(dir, 'settings.json')
   mkdirSync(dir, { recursive: true })
+
+  restoreCommandSessions(id)
 
   const startedAt = Date.now() / 1000
   let sock = null
@@ -1082,6 +1135,7 @@ export function createSession({ id, dir, phone, onEvent = () => {} }) {
       let lastQr = null
       const cleanup = async () => {
         liveSessions.delete(newId)
+        registryRemove(newId)
         await rm(newDir, { recursive: true, force: true }).catch(() => {})
       }
 
