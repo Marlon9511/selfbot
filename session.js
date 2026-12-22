@@ -12,7 +12,6 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
 
 const run = promisify(execFile)
 
@@ -591,63 +590,10 @@ async function resolvePn(sock, jid) {
 
 // Per Befehl (!newsession) gestartete Sessions: id -> Session
 const liveSessions = new Map()
-
-// ---------- Per Befehl erstellte Sessions merken und nach einem Neustart wieder starten ----------
-// Die Liste liegt als cmd-sessions.json neben dieser Datei.
-const REGISTRY_FILE = fileURLToPath(new URL('./cmd-sessions.json', import.meta.url))
-const readRegistry = () => {
-  try {
-    return JSON.parse(readFileSync(REGISTRY_FILE, 'utf8'))
-  } catch {
-    return []
-  }
+// Abgemeldete/gestoppte Sessions aus der Liste werfen
+const pruneLive = () => {
+  for (const [k, v] of liveSessions) if (v.status === 'stopped') liveSessions.delete(k)
 }
-const writeRegistry = (list) => {
-  try {
-    writeFileSync(REGISTRY_FILE, JSON.stringify(list, null, 2))
-  } catch (err) {
-    console.error('cmd-sessions.json:', err.message)
-  }
-}
-const registryAdd = (entry) => {
-  writeRegistry([...readRegistry().filter((e) => e.id !== entry.id), entry])
-  console.log(`[cmd-sessions] gespeichert: ${entry.id} -> ${entry.dir} (Liste: ${REGISTRY_FILE})`)
-}
-const registryRemove = (id) => writeRegistry(readRegistry().filter((e) => e.id !== id))
-
-// Wird beim ersten createSession-Aufruf einmal ausgeführt (also beim Start des Bots)
-let commandSessionsRestored = false
-function restoreCommandSessions(skipId) {
-  if (commandSessionsRestored) return
-  commandSessionsRestored = true
-  const list = readRegistry()
-  console.log(`[cmd-sessions] ${list.length} gespeicherte Session(s) in ${REGISTRY_FILE}`)
-  for (const entry of list) {
-    if (entry.id === skipId || liveSessions.has(entry.id)) continue
-    if (!existsSync(path.join(entry.dir, 'auth', 'creds.json'))) {
-      console.error(`[cmd-sessions] ${entry.id}: keine Anmeldedaten gefunden in ${entry.dir}/auth (Ordner gelöscht?)`)
-      continue
-    }
-    console.log(`[cmd-sessions] starte ${entry.id} ...`)
-    const child = createSession({
-      id: entry.id,
-      dir: entry.dir,
-      phone: entry.phone || undefined,
-      onEvent: (type, data) => {
-        if (type === 'open') console.log(`⚔️  [${entry.id}] wiederhergestellt als +${data.number}`)
-        if (type === 'logout' || type === 'pair-failed') {
-          liveSessions.delete(entry.id)
-          registryRemove(entry.id)
-          rm(entry.dir, { recursive: true, force: true }).catch(() => {})
-        }
-      },
-    })
-    liveSessions.set(entry.id, child)
-    child.start().catch((err) => console.error(`[${entry.id}] Wiederherstellung fehlgeschlagen:`, err))
-  }
-}
-// Zusätzlich direkt nach dem Laden der Datei, falls der Manager createSession erst spät aufruft
-setTimeout(() => restoreCommandSessions(null), 3000)
 
 /**
  * Eine WhatsApp-Session. Jede Session hat eigene Anmeldedaten, Sudo-Liste und Einstellungen.
@@ -658,16 +604,17 @@ setTimeout(() => restoreCommandSessions(null), 3000)
  *   'open'        { number }  Verbunden
  *   'logout'      {}          In WhatsApp abgemeldet
  *   'pair-failed' {}          Kopplung nicht abgeschlossen
+ *
+ * registry (optional, vom Manager): { add(entry, session), drop(id), list(parentId), remove(id) }
+ *   Damit merkt sich der Manager Sessions, die per !newsession erstellt wurden.
  */
-export function createSession({ id, dir, phone, onEvent = () => {} }) {
+export function createSession({ id, dir, phone, onEvent = () => {}, registry = null }) {
   const authDir = path.join(dir, 'auth')
   // Neue Sessions landen neben dieser (gleicher Oberordner), oder in SESSIONS_DIR
   const SESSIONS_DIR = process.env.SESSIONS_DIR || path.dirname(dir)
   const sudoFile = path.join(dir, 'sudo.json')
   const settingsFile = path.join(dir, 'settings.json')
   mkdirSync(dir, { recursive: true })
-
-  restoreCommandSessions(id)
 
   const startedAt = Date.now() / 1000
   let sock = null
@@ -1136,6 +1083,7 @@ export function createSession({ id, dir, phone, onEvent = () => {} }) {
 
       const newId = byQr ? `qr-${Date.now().toString(36)}` : `s-${digits}`
       const newDir = path.join(SESSIONS_DIR, newId)
+      pruneLive()
       if (liveSessions.has(newId) || existsSync(path.join(newDir, 'auth', 'creds.json'))) {
         return warn(`Für diese Nummer gibt es schon eine Session (${newId}).`)
       }
@@ -1143,7 +1091,7 @@ export function createSession({ id, dir, phone, onEvent = () => {} }) {
       let lastQr = null
       const cleanup = async () => {
         liveSessions.delete(newId)
-        registryRemove(newId)
+        registry?.drop(newId)
         await rm(newDir, { recursive: true, force: true }).catch(() => {})
       }
 
@@ -1151,6 +1099,7 @@ export function createSession({ id, dir, phone, onEvent = () => {} }) {
         id: newId,
         dir: newDir,
         phone: byQr ? undefined : digits,
+        registry,
         onEvent: async (type, data) => {
           try {
             if (type === 'qr') {
@@ -1177,7 +1126,8 @@ export function createSession({ id, dir, phone, onEvent = () => {} }) {
               })
             } else if (type === 'open') {
               if (lastQr) await deleteQuietly(sock, jid, lastQr)
-              registryAdd({ id: newId, dir: newDir, phone: byQr ? null : digits })
+              // Im Manager eintragen, damit die Session nach einem Neustart wieder startet
+              registry?.add({ id: newId, phone: data.number || digits, parent: id }, child)
               await send(sock, jid, { text: frame('Link Start!', [`✅ Session *${newId}* verbunden als +${data.number}`]) })
             } else if (type === 'pair-failed') {
               await cleanup()
@@ -1212,23 +1162,30 @@ export function createSession({ id, dir, phone, onEvent = () => {} }) {
     },
     addsession: (args, ctx) => commands.newsession(args, ctx),
 
+    // Zeigt die Sessions, die von DIESER Session aus per !newsession erstellt wurden
     sessions: () => {
-      const saved = readRegistry()
-      const lines = [...liveSessions.values()].map((x) => `🗡️ ${x.id} — ${x.status}${x.number ? ` — +${x.number}` : ''}`)
-      return frame('Sessions', [
-        ...(lines.length ? lines : ['Keine per Befehl erstellten Sessions aktiv.']),
-        '',
-        `💾 Gespeichert: *${saved.length}* (${saved.map((e) => e.id).join(', ') || 'keine'})`,
-      ])
+      pruneLive()
+      const rows = registry
+        ? registry.list(id).map((m) => `🗡️ ${m.id} — ${m.status}${m.phone ? ` — +${m.phone}` : ''}`)
+        : [...liveSessions.values()].map((x) => `🗡️ ${x.id} — ${x.status}${x.number ? ` — +${x.number}` : ''}`)
+      return frame('Sessions', rows.length ? rows : ['Keine per Befehl erstellten Sessions.'])
     },
 
     delsession: async (args) => {
       const sid = args[0]
+      if (!sid) return warn(`Nutzung: ${PREFIX}delsession <id>\n${PREFIX}sessions zeigt die Liste.`)
+
+      if (registry) {
+        if (!registry.list(id).some((m) => m.id === sid)) return warn(`Unbekannte Session. ${PREFIX}sessions zeigt die Liste.`)
+        await registry.remove(sid)
+        liveSessions.delete(sid)
+        return ok(`Session ${sid} abgemeldet und gelöscht.`)
+      }
+
       const x = liveSessions.get(sid)
       if (!x) return warn(`Unbekannte Session. ${PREFIX}sessions zeigt die Liste.`)
       await x.logout()
       liveSessions.delete(sid)
-      registryRemove(sid)
       await rm(path.join(SESSIONS_DIR, sid), { recursive: true, force: true })
       return ok(`Session ${sid} abgemeldet und gelöscht.`)
     },
