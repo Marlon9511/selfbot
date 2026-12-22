@@ -31,11 +31,40 @@ const live = new Map() // id -> laufende Session
 let telegram = null
 const say = (chat, text) => chat && telegram?.send(chat, text)
 
+// Schnittstelle für !newsession in WhatsApp: Sessions, die dort erstellt werden, kommen hier in
+// sessions/index.json und starten dadurch nach jedem Neustart automatisch wieder.
+const registry = {
+  // wird aufgerufen, sobald eine per !newsession erstellte Session verbunden ist
+  add: ({ id, phone, parent }, session) => {
+    live.set(id, session)
+    const known = meta.find((m) => m.id === id)
+    if (known) {
+      known.phone = phone
+      known.linked = true
+    } else {
+      const admin = String(CONFIG.ADMIN_ID || '')
+      meta.push({ id, phone, tg: admin, chat: admin, parent, created: new Date().toISOString(), linked: true })
+    }
+    saveMeta()
+    console.log(`💾 Session ${id} (+${phone}) gespeichert, startet nach einem Neustart automatisch.`)
+  },
+  // Eintrag entfernen (Kopplung abgebrochen oder in WhatsApp abgemeldet), Ordner löscht der Aufrufer
+  drop: (id) => {
+    live.delete(id)
+    meta = meta.filter((m) => m.id !== id)
+    saveMeta()
+  },
+  // nur Sessions, die von der Session `parent` aus erstellt wurden
+  list: (parent) => manager.list().filter((m) => m.parent === parent),
+  remove: (id) => remove(id),
+}
+
 function launch(entry) {
   const session = createSession({
     id: entry.id,
     dir: path.join(ROOT, entry.id),
     phone: entry.phone,
+    registry,
     onEvent: (type, data) => {
       if (type === 'pairing') {
         say(
