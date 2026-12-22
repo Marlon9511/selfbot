@@ -869,7 +869,7 @@ export function createSession({ id, dir, phone, onEvent = () => {} }) {
         `› ${p}time — Uhrzeit`,
         `› ${p}echo <text> — Text wiederholen`,
         `› ${p}help — dieses Menü`,
-        `› ${p}ban <nummer> — Prank-Nachricht`,
+      
         '',
         '🎵 *MEDIEN*',
         `› ${p}play <suche/link> — MP3 von YouTube`,
@@ -1040,23 +1040,7 @@ export function createSession({ id, dir, phone, onEvent = () => {} }) {
       const [res] = (await sock.onWhatsApp(`${num}@s.whatsapp.net`)) || []
       if (!res?.exists) return warn('Diese Nummer ist nicht bei WhatsApp.')
 
-      const prankText = [
-        '⚠️ *KIRITO-BOT – PRANK-MELDUNG* ⚠️',
-        '',
-        'Hey! 😂',
-        '',
-        'Du wurdest gerade für einen Moment',
-        'vom Kirito-Bot virtuell gebannt!',
-        '',
-        'Keine Sorge: Das ist nur ein Spaß.',
-        'Dein WhatsApp-Konto ist NICHT gesperrt. 🖤',
-        '',
-        '⚔️ _Link Start!_',
-      ].join('\n')
-
-      await send(sock, res.jid, { text: prankText })
-      return ok(`Spaßnachricht an ${num} gesendet.`)
-    },
+    
 
     // !getpp @person | Antwort auf Nachricht | Nummer | ohne Ziel: du selbst bzw. der Privatchat-Partner
     getpp: async (args, { sock, msg, jid }) => {
