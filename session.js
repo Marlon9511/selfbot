@@ -1075,9 +1075,8 @@ export function createSession({ id, dir, phone, onEvent = () => {}, registry = n
 
   // ---------- Befehle ----------
     const commands = {
-    menu: async (args, { sock, msg, jid }) => {
-      await sendMenuCarousel(sock, jid, msg, PREFIX, sentIds)
-    },
+    help: () => {
+      const p = PREFIX
       return [
         `⚔️ *KIRITO-BOT* ⚔️`,
         '_Der schwarze Schwertkämpfer_',
@@ -1180,6 +1179,11 @@ export function createSession({ id, dir, phone, onEvent = () => {}, registry = n
 
     ytmp3: (args, ctx) => commands.play(args, ctx),
     ytmp4: (args, ctx) => commands.video(args, ctx),
+
+  const commands = {
+    menu: async (args, { sock, msg, jid }) => {
+      await sendMenuCarousel(sock, jid, msg, PREFIX, sentIds)
+    },
 
     // !translate jp de (auf Nachricht antworten) | !translate de (Quelle automatisch) | !translate en de Text
     translate: async (args, { msg }) => {
