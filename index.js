@@ -35,15 +35,16 @@ const say = (chat, text) => chat && telegram?.send(chat, text)
 // sessions/index.json und starten dadurch nach jedem Neustart automatisch wieder.
 const registry = {
   // wird aufgerufen, sobald eine per !newsession erstellte Session verbunden ist
-  add: ({ id, phone, parent }, session) => {
+  add: ({ id, phone, parent, android }, session) => {
     live.set(id, session)
     const known = meta.find((m) => m.id === id)
     if (known) {
       known.phone = phone
       known.linked = true
+      known.android = !!android
     } else {
       const admin = String(CONFIG.ADMIN_ID || '')
-      meta.push({ id, phone, tg: admin, chat: admin, parent, created: new Date().toISOString(), linked: true })
+      meta.push({ id, phone, tg: admin, chat: admin, parent, android: !!android, created: new Date().toISOString(), linked: true })
     }
     saveMeta()
     console.log(`💾 Session ${id} (+${phone}) gespeichert, startet nach einem Neustart automatisch.`)
@@ -65,6 +66,7 @@ function launch(entry) {
     dir: path.join(ROOT, entry.id),
     phone: entry.phone,
     registry,
+    android: !!entry.android,
     onEvent: (type, data) => {
       if (type === 'pairing') {
         say(
