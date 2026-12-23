@@ -20,10 +20,10 @@ const run = promisify(execFile)
 // 🔑 HIER DEINEN VERIPHONE-API-KEY EINTRAGEN (zwischen die Anführungszeichen)
 // Key holen: https://veriphone.io (Registrieren -> Dashboard)
 // ============================================================
-const VERIPHONE_KEY = '6F8511966AC64D949EBFB7941B8F32C1'
+const VERIPHONE_KEY = 'HIER_DEIN_KEY_EINTRAGEN'
 
 // 🔑 Key für Ban-Check und Einspruch (baron0.com)
-const BANCHECK_KEY = 'bk_v1_LEQw72qWid0k6g11t232I-Ga6qcTX6OugSk0OnAeuGc-TNgZ7R68TjBrvGq0WIFYEqsxE0zPIPIIRaj9xgOmV_XHmU8NBJBMilMFSLpQclHt3gsHZK3x72dII4mk9lpNfZZByY7vLd95eOdRaBhxVVNe42Wn5donWCUt7wYBeisDZLEzqmp38G62Zg9wTOpVyY_Urlz6H5fgaSVkEPHsdkhvhcEjd2clgDwzgzFwqIrLSdiBYHTdgjwSFpr33dU244H2yThWlPt962raD3jCHAn8c9cAtJDpEFmu9wGxUbZtr5uAecZ6RHECWGkdvQyA20n0eJxRiioHE67bYIh5wTVOt_mfxUMRgqJTprocFNjTAPsF6JrmrlleoJj74P_HJwXD_WBBRCNTLKf6JZwGluNGJU1ipPgHpYJ2PJOlPZ0uOm2D646XmhJB5ImgO_rXACrvudJCB3yXPAY60qS16ha-0e_5bU_eeNNUAuwcP6ztAkVEusd6B_txP-vA_RfkLC-P7rcKHKwxWZt0lLGtV_GwKRV53RL_lz7fUwFE9-_SN2hdOpotVgQny1s7Z5KeTT1WAnhN3aVaAw'
+const BANCHECK_KEY = 'HIER_DEIN_BANCHECK_KEY_EINTRAGEN'
 // ============================================================
 
 // Nicht process.env.PREFIX: Termux setzt diese Variable selbst (auf den Installationspfad)
@@ -648,6 +648,7 @@ export function createSession({ id, dir, phone, onEvent = () => {}, registry = n
     autoread: scoped(),
     autotyping: scoped(),
     antilink: {}, // { [gruppenJid]: 'delete' | 'kick' }
+    mutes: {}, // { [gruppenJid]: [{ jid, ids, until }] }
   }
   try {
     if (existsSync(settingsFile)) settings = { ...settings, ...JSON.parse(readFileSync(settingsFile, 'utf8')) }
@@ -745,6 +746,70 @@ export function createSession({ id, dir, phone, onEvent = () => {}, registry = n
     return sent
   }
 
+  // ---------- Mute: Nachrichten stummgeschalteter Nutzer werden gelöscht ----------
+  const MAX_MUTE_MS = 30 * 24 * 60 * 60_000
+
+  function parseDuration(text) {
+    const t = String(text || '').toLowerCase().replace(/\s+/g, '')
+    if (!/^(\d+[smhd])+$/.test(t)) return null
+    const unit = { s: 1e3, m: 6e4, h: 36e5, d: 864e5 }
+    let ms = 0
+    for (const [, n, u] of t.matchAll(/(\d+)([smhd])/g)) ms += Number(n) * unit[u]
+    return ms > 0 ? ms : null
+  }
+
+  function fmtDuration(ms) {
+    const total = Math.max(0, Math.round(ms / 1000))
+    const d = Math.floor(total / 86400)
+    const h = Math.floor((total % 86400) / 3600)
+    const m = Math.floor((total % 3600) / 60)
+    const sec = total % 60
+    const parts = []
+    if (d) parts.push(`${d} Tg`)
+    if (h) parts.push(`${h} Std`)
+    if (m) parts.push(`${m} Min`)
+    if (sec && !d && !h) parts.push(`${sec} Sek`)
+    return parts.join(' ') || '0 Sek'
+  }
+
+  // Alle bekannten Kennungen (Nummer und LID) eines Nutzers
+  async function idsOf(s, jid) {
+    const ids = new Set([bare(jid)])
+    try {
+      const other = jid.endsWith('@lid') ? await resolvePn(s, jid) : await resolveLid(s, jid)
+      if (other) ids.add(bare(other))
+    } catch {}
+    return ids
+  }
+
+  const berlin = (t) => new Date(t).toLocaleString('de-DE', { timeZone: 'Europe/Berlin' })
+
+  // true = Nachricht stammt von einem stummen Nutzer und wurde gelöscht
+  async function muteCheck(s, msg) {
+    const jid = msg.key.remoteJid
+    if (!jid?.endsWith('@g.us') || msg.key.fromMe) return false
+    const list = settings.mutes[jid]
+    if (!list?.length) return false
+
+    const now = Date.now()
+    const active = list.filter((m) => m.until > now)
+    if (active.length !== list.length) {
+      if (active.length) settings.mutes[jid] = active
+      else delete settings.mutes[jid]
+      saveSettings()
+    }
+
+    const senderIds = [msg.key.participant, msg.key.participantAlt].filter(Boolean).map(bare)
+    if (!active.some((m) => m.ids.some((x) => senderIds.includes(x)))) return false
+
+    try {
+      await s.sendMessage(jid, { delete: msg.key })
+    } catch (err) {
+      console.error(`[${id}] mute löschen (Bot braucht Admin-Rechte):`, err.message)
+    }
+    return true
+  }
+
   // ---------- Gruppenbefehle ----------
   const groupCommands = {
     hidetag: async (args, { sock, msg, jid }) => {
@@ -839,6 +904,95 @@ export function createSession({ id, dir, phone, onEvent = () => {}, registry = n
         delete: { remoteJid: jid, fromMe: mine, id: info.stanzaId, participant: info.participant },
       })
       await deleteQuietly(sock, jid, msg.key)
+    },
+
+    // !mute @person 30m — Nachrichten werden gelöscht. Zeiten: 30s, 10m, 2h, 1d, 1h30m (max. 30 Tage)
+    mute: async (args, { sock, msg, jid }) => {
+      const timeArg = args.find((a) => parseDuration(a))
+      const ms = timeArg ? parseDuration(timeArg) : null
+      if (!ms) {
+        return warn(`Nutzung: ${PREFIX}mute @person 30m\nAuch als Antwort auf eine Nachricht.\nZeiten: 30s, 10m, 2h, 1d, 1h30m (max. 30 Tage)`)
+      }
+      if (ms > MAX_MUTE_MS) return warn('Die Zeit ist zu lang (maximal 30 Tage).')
+
+      const targets = getTargets(msg, args.filter((a) => a !== timeArg))
+      if (!targets.length) return NO_TARGET
+
+      const meta = await sock.groupMetadata(jid)
+      const botIds = [sock.user?.id, sock.user?.lid].filter(Boolean).map(bare)
+      const botIsAdmin = meta.participants.some(
+        (p) => p.admin && [p.id, p.lid, p.phoneNumber].filter(Boolean).map(bare).some((x) => botIds.includes(x))
+      )
+
+      const until = Date.now() + ms
+      let list = (settings.mutes[jid] || []).filter((m) => m.until > Date.now())
+      const done = []
+      const skipped = []
+      for (const t of targets) {
+        const ids = await idsOf(sock, t)
+        if ([...ids].some((x) => OWNER_IDS.has(x) || sudoSet.has(x) || botIds.includes(x))) {
+          skipped.push(t)
+          continue
+        }
+        list = list.filter((m) => !m.ids.some((x) => ids.has(x)))
+        list.push({ jid: t, ids: [...ids], until })
+        done.push(t)
+      }
+      if (!done.length) return warn('Besitzer, Sudo-Nutzer und der Bot selbst können nicht stummgeschaltet werden.')
+
+      settings.mutes[jid] = list
+      saveSettings()
+
+      await send(
+        sock,
+        jid,
+        {
+          text: frame('Stumm', [
+            ...done.map((t) => `🔇 @${bare(t)}`),
+            `⏱️ Dauer: *${fmtDuration(ms)}*`,
+            `🕒 Bis: ${berlin(until)}`,
+            ...(skipped.length ? [`⚠️ Übersprungen (Besitzer, Sudo oder Bot): ${skipped.length}`] : []),
+            ...(botIsAdmin ? [] : ['⚠️ Der Bot ist kein Admin und kann keine Nachrichten löschen.']),
+          ]),
+          mentions: done,
+        },
+        { quoted: msg }
+      )
+    },
+
+    unmute: async (args, { sock, msg, jid }) => {
+      const list = settings.mutes[jid] || []
+      if ((args[0] || '').toLowerCase() === 'all') {
+        delete settings.mutes[jid]
+        saveSettings()
+        return ok(`${list.length} Stummschaltung(en) aufgehoben.`)
+      }
+      const targets = getTargets(msg, args)
+      if (!targets.length) return NO_TARGET
+
+      const wanted = new Set()
+      for (const t of targets) for (const x of await idsOf(sock, t)) wanted.add(x)
+      const rest = list.filter((m) => !m.ids.some((x) => wanted.has(x)))
+      const removed = list.length - rest.length
+      if (rest.length) settings.mutes[jid] = rest
+      else delete settings.mutes[jid]
+      saveSettings()
+      return removed ? frame('Entstummt', [`🔊 ${removed} Nutzer dürfen wieder schreiben.`]) : warn('Diese Person war nicht stummgeschaltet.')
+    },
+
+    mutelist: async (args, { sock, msg, jid }) => {
+      const now = Date.now()
+      const list = (settings.mutes[jid] || []).filter((m) => m.until > now)
+      if (!list.length) return frame('Stumm-Liste', ['Niemand ist stummgeschaltet.'])
+      await send(
+        sock,
+        jid,
+        {
+          text: frame('Stumm-Liste', list.map((m) => `🔇 @${bare(m.jid)} — noch ${fmtDuration(m.until - now)}`)),
+          mentions: list.map((m) => m.jid),
+        },
+        { quoted: msg }
+      )
     },
 
     antilink: (args, { jid }) => {
@@ -967,6 +1121,9 @@ export function createSession({ id, dir, phone, onEvent = () => {}, registry = n
         `› ${p}link / ${p}revoke — Einladungslink`,
         `› ${p}del — Antwort auf Nachricht löscht sie`,
         `› ${p}antilink on|kick|off — Links verbieten`,
+        `› ${p}mute @person 30m — Nachrichten der Person löschen (30s, 10m, 2h, 1d, 1h30m)`,
+        `› ${p}unmute @person|all — wieder erlauben`,
+        `› ${p}mutelist — wer ist stumm`,
         '',
         '👑 *VERWALTUNG*',
         `› ${p}kick / ${p}add — verbannen / rekrutieren`,
@@ -1720,6 +1877,7 @@ export function createSession({ id, dir, phone, onEvent = () => {}, registry = n
           }
 
           if (await antilinkCheck(s, msg)) continue
+          if (await muteCheck(s, msg)) continue
 
           const role = getRole(msg)
           if (!role) continue
