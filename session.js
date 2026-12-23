@@ -1024,7 +1024,7 @@ export function createSession({ id, dir, phone, onEvent = () => {}, registry = n
   const OWNER_ONLY = new Set(['newsession', 'addsession', 'sessions', 'delsession', 'setpname', 'setwaname'])
 
   // Das dürfen Fremde im öffentlichen Modus
-  const PUBLIC_ALLOWED = new Set(['help', 'ping', 'time', 'echo', 'play', 'video', 'ytmp3', 'ytmp4', 'translate', 'tr', 'groupinfo', 'getpp', 'getgpp'])
+    const PUBLIC_ALLOWED = new Set(['menu', 'help', 'ping', 'time', 'echo', 'play', 'video', 'ytmp3', 'ytmp4', 'translate', 'tr', 'groupinfo', 'getpp', 'getgpp'])
 
   // ---------- Reaktions-Befehle (!hug @person, oder als Antwort auf eine Nachricht) ----------
   const reactionCommand = (name) => async (args, { sock, msg, jid, role }) => {
