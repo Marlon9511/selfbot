@@ -1685,7 +1685,13 @@ export function createSession({ id, dir, phone, onEvent = () => {}, registry = n
 
       for (const msg of messages) {
         try {
-          if (!msg.message || sentIds.has(msg.key.id)) continue
+          if (!msg.message) {
+            if (msg.messageStubType) {
+              console.log(`[${id}] Nachricht ohne Inhalt (Stub ${msg.messageStubType}) in ${msg.key.remoteJid} fromMe=${!!msg.key.fromMe} ${JSON.stringify(msg.messageStubParameters || []).slice(0, 150)}`)
+            }
+            continue
+          }
+          if (sentIds.has(msg.key.id)) continue
 
           cacheViewOnce(msg)
 
