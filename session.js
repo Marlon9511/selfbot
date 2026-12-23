@@ -713,10 +713,19 @@ export function createSession({ id, dir, phone, onEvent = () => {}, registry = n
 
   const cacheViewOnce = (msg) => {
     const vo = viewOnceOf(msg.message)
-    if (!vo || !msg.key?.id || voCache.has(msg.key.id)) return
+    if (!vo) {
+      const keys = Object.keys(msg.message || {})
+      if (keys.some((k) => /viewonce/i.test(k))) console.log(`[${id}] Einmalansicht erkannt, aber ohne Medium. Felder: ${keys.join(',')}`)
+      return
+    }
+    if (!msg.key?.id || voCache.has(msg.key.id)) return
+    console.log(`[${id}] Einmalansicht erkannt: ${msg.key.id} fromMe=${!!msg.key.fromMe} Felder: ${Object.keys(vo.media).join(',')}`)
     const { type, media } = vo
     const job = downloadMedia(type, media)
-      .then((buffer) => ({ type, buffer, caption: media.caption || '', mimetype: media.mimetype, ptt: !!media.ptt }))
+      .then((buffer) => {
+        console.log(`[${id}] Einmalansicht gespeichert: ${msg.key.id} (${type.replace('Message', '')}, ${Math.round(buffer.length / 1024)} KB)`)
+        return { type, buffer, caption: media.caption || '', mimetype: media.mimetype, ptt: !!media.ptt }
+      })
       .catch((err) => {
         console.error(`[${id}] Einmalansicht zwischenspeichern:`, err.message, '| Felder:', Object.keys(media).join(','))
         voCache.delete(msg.key.id)
