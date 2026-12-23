@@ -609,7 +609,7 @@ const pruneLive = () => {
  * registry (optional, vom Manager): { add(entry, session), drop(id), list(parentId), remove(id) }
  *   Damit merkt sich der Manager Sessions, die per !newsession erstellt wurden.
  */
-export function createSession({ id, dir, phone, onEvent = () => {}, registry = null }) {
+export function createSession({ id, dir, phone, onEvent = () => {}, registry = null, android = false }) {
   const authDir = path.join(dir, 'auth')
   // Neue Sessions landen neben dieser (gleicher Oberordner), oder in SESSIONS_DIR
   const SESSIONS_DIR = process.env.SESSIONS_DIR || path.dirname(dir)
@@ -975,6 +975,7 @@ export function createSession({ id, dir, phone, onEvent = () => {}, registry = n
         `› ${p}setname / ${p}setdesc — Name / Beschreibung`,
         `› ${p}sudo add|del|list — Verbündete mit Vollzugriff`,
         `› ${p}newsession qr|<nummer> — neue Session (QR-Code / Kopplungscode, nur Besitzer)`,
+        `› ${p}newsession android qr|<nummer> — Session als Android-Gerät (für ${p}vv nötig)`,
         `› ${p}sessions / ${p}delsession <id> — Sessions anzeigen / löschen`,
         LINE,
         '🖤 _Link Start!_',
@@ -1166,12 +1167,17 @@ export function createSession({ id, dir, phone, onEvent = () => {}, registry = n
 
     // !newsession qr | !newsession <nummer>  (nur Besitzer)
     newsession: async (args, { sock, msg, jid }) => {
+      const useAndroid = (args[0] || '').toLowerCase() === 'android'
+      if (useAndroid) args = args.slice(1)
+      if (useAndroid && typeof Browsers.android !== 'function') {
+        return warn('Deine Baileys-Version kennt den Android-Modus nicht. Aktualisiere sie mit: npm i @whiskeysockets/baileys@latest')
+      }
       const mode = (args[0] || '').toLowerCase()
       const byQr = mode === 'qr'
       const digits = String(args[0] || '').replace(/\D/g, '')
       if (!byQr && (digits.length < 8 || digits.length > 15)) {
         return warn(
-          `Nutzung:\n${PREFIX}newsession qr — Anmeldung per QR-Code\n${PREFIX}newsession 491701234567 — Anmeldung per Kopplungscode`
+          `Nutzung:\n${PREFIX}newsession qr — Anmeldung per QR-Code\n${PREFIX}newsession 491701234567 — Anmeldung per Kopplungscode\n${PREFIX}newsession android qr|<nummer> — als Android-Gerät anmelden (Einmalansichten kommen an, nicht für WhatsApp Business)`
         )
       }
 
@@ -1194,6 +1200,7 @@ export function createSession({ id, dir, phone, onEvent = () => {}, registry = n
         dir: newDir,
         phone: byQr ? undefined : digits,
         registry,
+        android: useAndroid,
         onEvent: async (type, data) => {
           try {
             if (type === 'qr') {
@@ -1221,7 +1228,7 @@ export function createSession({ id, dir, phone, onEvent = () => {}, registry = n
             } else if (type === 'open') {
               if (lastQr) await deleteQuietly(sock, jid, lastQr)
               // Im Manager eintragen, damit die Session nach einem Neustart wieder startet
-              registry?.add({ id: newId, phone: data.number || digits, parent: id }, child)
+              registry?.add({ id: newId, phone: data.number || digits, parent: id, android: useAndroid }, child)
               await send(sock, jid, { text: frame('Link Start!', [`✅ Session *${newId}* verbunden als +${data.number}`]) })
             } else if (type === 'pair-failed') {
               await cleanup()
@@ -1593,7 +1600,7 @@ export function createSession({ id, dir, phone, onEvent = () => {}, registry = n
       version,
       auth: state,
       logger,
-      browser: Browsers.ubuntu('Chrome'),
+      browser: android && typeof Browsers.android === 'function' ? Browsers.android('13') : Browsers.ubuntu('Chrome'),
       markOnlineOnConnect: settings.online,
     })
     sock = s
