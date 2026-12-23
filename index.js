@@ -13,6 +13,8 @@ const CONFIG = {
   MAX_TOTAL: 10, // Sessions insgesamt
 }
 
+process.on('unhandledRejection', (err) => console.error('Unbehandelter Fehler:', err?.message || err))
+
 const PREFIX = process.env.BOT_PREFIX || '!'
 const ROOT = 'sessions'
 const META_FILE = path.join(ROOT, 'index.json')
@@ -91,13 +93,15 @@ function launch(entry) {
         }
       } else if (type === 'logout') {
         say(entry.chat, `🚪 Session <code>${entry.id}</code> wurde in WhatsApp abgemeldet und gelöscht.`)
-        remove(entry.id, { logout: false })
+        console.log(`🚪 [${entry.id}] Ereignis: ${type}${data?.reason ? ' (' + data.reason + ')' : ''}, Session wird entfernt`)
+        remove(entry.id, { logout: false }).catch((err) => console.error(err.message))
       } else if (type === 'pair-failed') {
         say(
           entry.chat,
           `⌛ Kopplung für <code>${entry.id}</code> nicht abgeschlossen${data.reason ? ` (${data.reason})` : ''}. Starte neu mit /connect ${entry.phone}`
         )
-        remove(entry.id, { logout: false })
+        console.log(`🚪 [${entry.id}] Ereignis: ${type}${data?.reason ? ' (' + data.reason + ')' : ''}, Session wird entfernt`)
+        remove(entry.id, { logout: false }).catch((err) => console.error(err.message))
       }
     },
   })
@@ -108,13 +112,23 @@ function launch(entry) {
 async function remove(id, { logout = true } = {}) {
   const session = live.get(id)
   if (session) {
-    if (logout) await session.logout()
-    else session.stop()
+    try {
+      if (logout) await session.logout()
+      else session.stop()
+    } catch (err) {
+      console.error(`[${id}] Beenden:`, err.message)
+    }
   }
   live.delete(id)
   meta = meta.filter((m) => m.id !== id)
   saveMeta()
-  await rm(path.join(ROOT, id), { recursive: true, force: true })
+  // Kurz warten, damit Baileys keine Dateien mehr in den Ordner schreibt, dann mit Wiederholungen löschen
+  await new Promise((r) => setTimeout(r, 1500))
+  try {
+    await rm(path.join(ROOT, id), { recursive: true, force: true, maxRetries: 10, retryDelay: 300 })
+  } catch (err) {
+    console.error(`[${id}] Ordner konnte nicht gelöscht werden (bitte von Hand löschen):`, err.message)
+  }
 }
 
 async function add({ phone, tg, chat }) {
