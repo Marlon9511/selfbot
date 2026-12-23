@@ -1074,9 +1074,10 @@ export function createSession({ id, dir, phone, onEvent = () => {}, registry = n
   for (const n of Object.keys(REACTION_COMMANDS)) PUBLIC_ALLOWED.add(n)
 
   // ---------- Befehle ----------
-  const commands = {
-    help: () => {
-      const p = PREFIX
+    const commands = {
+    menu: async (args, { sock, msg, jid }) => {
+      await sendMenuCarousel(sock, jid, msg, PREFIX, sentIds)
+    },
       return [
         `⚔️ *KIRITO-BOT* ⚔️`,
         '_Der schwarze Schwertkämpfer_',
