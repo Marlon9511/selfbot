@@ -13,6 +13,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { sendMenuCarousel, buttonId } from './menu-carousel.js'
 
 const run = promisify(execFile)
 
@@ -79,6 +80,7 @@ function getText(msg) {
   const m = normalizeMessageContent(msg.message)
   if (!m) return ''
   return (
+    buttonId(msg.message) ||
     m.conversation ||
     m.extendedTextMessage?.text ||
     m.imageMessage?.caption ||
