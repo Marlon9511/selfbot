@@ -1021,7 +1021,7 @@ export function createSession({ id, dir, phone, onEvent = () => {}, registry = n
   const GROUP_ONLY = new Set(Object.keys(groupCommands))
 
   // Leer = Besitzer UND Sudo dürfen alles. Hier Befehle eintragen, die nur der Besitzer darf.
-  const OWNER_ONLY = new Set(['newsession', 'addsession', 'sessions', 'delsession', 'setpname', 'setwaname'])
+  const OWNER_ONLY = new Set(['newsession', 'addsession', 'sessions', 'delsession', 'setpname', 'setwaname', 'username'])
 
   // Das dürfen Fremde im öffentlichen Modus
     const PUBLIC_ALLOWED = new Set(['menu', 'help', 'ping', 'time', 'echo', 'play', 'video', 'ytmp3', 'ytmp4', 'translate', 'tr', 'groupinfo', 'getpp', 'getgpp'])
@@ -1113,6 +1113,7 @@ export function createSession({ id, dir, phone, onEvent = () => {}, registry = n
         `› ${p}online on|off — immer online`,
         `› ${p}public on|off — Bot für alle öffnen`,
         `› ${p}setpname <name> — WhatsApp-Profilnamen ändern (nur Besitzer)`,
+        `› ${p}username [name|check <name>|delete] — @Username verwalten (nur Besitzer)`,
         `› ${p}settings — aktueller Status`,
         '',
         '🛡️ *GRUPPE*',
@@ -1491,6 +1492,44 @@ export function createSession({ id, dir, phone, onEvent = () => {}, registry = n
       ])
     },
     setwaname: (args, ctx) => commands.setpname(args, ctx),
+
+    // !username — anzeigen | !username <name> — setzen | !username check <name> | !username delete
+    username: async (args, { sock }) => {
+      if (typeof sock.setUsername !== 'function') {
+        return warn('Deine Baileys-Version kann keine Usernames. Update: npm i @whiskeysockets/baileys@latest')
+      }
+      const action = (args[0] || '').toLowerCase()
+      try {
+        if (!action) {
+          const { username } = await sock.getUsername()
+          return frame('Username', [username ? `👤 @${username}` : 'Noch kein Username gesetzt.', `Ändern: ${PREFIX}username <name>`])
+        }
+        if (action === 'delete') {
+          await sock.removeUsername()
+          return ok('Username entfernt.')
+        }
+        const check = action === 'check'
+        const name = String(args[check ? 1 : 0] || '').replace(/^@/, '')
+        if (!name) return warn(`Nutzung: ${PREFIX}username check <name>`)
+        const { available, suggestions } = await sock.checkUsernameAvailability(name)
+        if (!available) {
+          const list = (suggestions || []).map((x) => `› ${x}`)
+          return frame('Nicht verfügbar', [`❌ @${name}`, ...(list.length ? ['', 'Vorschläge:', ...list] : [])])
+        }
+        if (check) return ok(`@${name} ist frei.`)
+        await sock.setUsername(name)
+        return frame('Username geändert', [`👤 @${name}`])
+      } catch (err) {
+        console.error(`[${id}] username:`, err.message, err.data || '')
+        const errors = {
+          400: 'Ungültiger Name (3–35 Zeichen: Buchstaben, Zahlen, _ und .).',
+          40601: 'Der Username ist vergeben oder nicht erlaubt.',
+          40602: 'Du hast den Username zu oft geändert.',
+          40603: 'Dein Konto darf den Username gerade nicht ändern.',
+        }
+        throw userError(errors[err.output?.statusCode] || `Username-Fehler: ${err.message}`)
+      }
+    },
 
     sudo: async (args, { sock, msg }) => {
       const action = (args[0] || '').toLowerCase()
