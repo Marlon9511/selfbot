@@ -20,10 +20,10 @@ const run = promisify(execFile)
 // 🔑 HIER DEINEN VERIPHONE-API-KEY EINTRAGEN (zwischen die Anführungszeichen)
 // Key holen: https://veriphone.io (Registrieren -> Dashboard)
 // ============================================================
-const VERIPHONE_KEY = '6F8511966AC64D949EBFB7941B8F32C1'
+const VERIPHONE_KEY = 'HIER_DEIN_KEY_EINTRAGEN'
 
 // 🔑 Key für Ban-Check und Einspruch (baron0.com)
-const BANCHECK_KEY = 'bk_v1_LEQw72qWid0k6g11t232I-Ga6qcTX6OugSk0OnAeuGc-TNgZ7R68TjBrvGq0WIFYEqsxE0zPIPIIRaj9xgOmV_XHmU8NBJBMilMFSLpQclHt3gsHZK3x72dII4mk9lpNfZZByY7vLd95eOdRaBhxVVNe42Wn5donWCUt7wYBeisDZLEzqmp38G62Zg9wTOpVyY_Urlz6H5fgaSVkEPHsdkhvhcEjd2clgDwzgzFwqIrLSdiBYHTdgjwSFpr33dU244H2yThWlPt962raD3jCHAn8c9cAtJDpEFmu9wGxUbZtr5uAecZ6RHECWGkdvQyA20n0eJxRiioHE67bYIh5wTVOt_mfxUMRgqJTprocFNjTAPsF6JrmrlleoJj74P_HJwXD_WBBRCNTLKf6JZwGluNGJU1ipPgHpYJ2PJOlPZ0uOm2D646XmhJB5ImgO_rXACrvudJCB3yXPAY60qS16ha-0e_5bU_eeNNUAuwcP6ztAkVEusd6B_txP-vA_RfkLC-P7rcKHKwxWZt0lLGtV_GwKRV53RL_lz7fUwFE9-_SN2hdOpotVgQny1s7Z5KeTT1WAnhN3aVaAw'
+const BANCHECK_KEY = 'HIER_DEIN_BANCHECK_KEY_EINTRAGEN'
 // ============================================================
 
 // Nicht process.env.PREFIX: Termux setzt diese Variable selbst (auf den Installationspfad)
@@ -305,7 +305,8 @@ const BANCHECK_API_BASE = 'https://baron0.com'
 const APPEAL_FIELD = 'message'
 // Kurzer, sachlicher Text. {NUMBER} wird durch die Nummer ersetzt.
 const APPEAL_TEXT =
-  'Hallo WhatsApp-Supportteam, meine Nummer wurde versehentlich gesperrt. Ich habe vergessen, die Funktion „Wer kann mich zu Gruppen hinzufügen“ zu deaktivieren und sie nur auf meine Kontakte zu beschränken. Dann haben mich anonyme Personen zu Gruppen hinzugefügt und mich zum Moderator gemacht, ohne dass ich das wollte oder sogar ohne meine Zustimmung zum Hinzufügen  Ich habe mich in diese Gruppen aufgenommen, und diese anonymen Personen haben Pornobilder und Pornovideos gepostet. Danach haben sie die Gruppen gemeldet, bis WhatsApp meine digitalen Nummern ohne meine Zustimmung aus dem Dienst verbannt hat. Anonymous verwendet gefälschte Nummern, die nicht echt sind, wie SIM-Karten. Das bitten wir Sie  Ich verstehe, was passiert ist, denn ich wollte nie zu diesen Pornogruppen hinzugefügt werden. Bitte entsperren Sie meine Nummer von WhatsApp, damit ich die Funktion „Wer kann mich zu Gruppen hinzufügen“ aktivieren und sie nur zu meinen Kontakten machen und auch WhatsApp verwenden und mit meiner Familie kommunizieren können. Ein Mann  hatte mir mit einem Verbot gedroht und dieses wurde offenbar umgesetzt.  Sie können eine Nachricht mit einem modifizierten WhatsApp per Fake-Chat schreiben und melden.  Ich habe das auf YouTube gefunden und ich denke, dass viele Leute das auch umsetzen... Bitte entsperren Sie mein Konto ;)Meine Nummer ist: {NUMBER}'
+  'Hello WhatsApp Support, my number {NUMBER} was banned. I believe this is a mistake and I did not knowingly ' +
+  'violate the Terms of Service. Please review my account and restore access. Thank you.'
 
 // Pro Nummer nur ein Einspruch pro Stunde (kein Dauerfeuer)
 const APPEAL_COOLDOWN_MS = 60 * 60_000
@@ -682,6 +683,49 @@ export function createSession({ id, dir, phone, onEvent = () => {}, registry = n
   }
 
   // Merkt sich die IDs eigener Antworten, damit der Bot nie auf sich selbst reagiert
+  const VO_MAX_ITEMS = 30
+  const VO_MAX_BYTES = 40 * 1024 * 1024
+  const voCache = new Map()
+
+  const viewOnceOf = (message) => {
+    const m = message || {}
+    const wrapped = m.viewOnceMessageV2?.message || m.viewOnceMessageV2Extension?.message || m.viewOnceMessage?.message
+    const src = wrapped || normalizeMessageContent(message) || {}
+    const type = ['imageMessage', 'videoMessage', 'audioMessage'].find((t) => src[t])
+    const media = type && src[type]
+    if (!media || !(wrapped || media.viewOnce)) return null
+    return { type, media }
+  }
+
+  const downloadMedia = async (type, media) => {
+    const stream = await downloadContentFromMessage(media, type.replace('Message', ''))
+    const chunks = []
+    let size = 0
+    for await (const c of stream) {
+      size += c.length
+      if (size > VO_MAX_BYTES) throw new Error('zu groß')
+      chunks.push(c)
+    }
+    const buffer = Buffer.concat(chunks)
+    if (!buffer.length) throw new Error('leer')
+    return buffer
+  }
+
+  const cacheViewOnce = (msg) => {
+    const vo = viewOnceOf(msg.message)
+    if (!vo || !msg.key?.id || voCache.has(msg.key.id)) return
+    const { type, media } = vo
+    const job = downloadMedia(type, media)
+      .then((buffer) => ({ type, buffer, caption: media.caption || '', mimetype: media.mimetype, ptt: !!media.ptt }))
+      .catch((err) => {
+        console.error(`[${id}] Einmalansicht zwischenspeichern:`, err.message, '| Felder:', Object.keys(media).join(','))
+        voCache.delete(msg.key.id)
+        return null
+      })
+    voCache.set(msg.key.id, job)
+    if (voCache.size > VO_MAX_ITEMS) voCache.delete(voCache.keys().next().value)
+  }
+
   const sentIds = new Set()
   async function send(s, jid, content, opts) {
     const sent = await s.sendMessage(jid, content, opts)
@@ -1044,36 +1088,38 @@ export function createSession({ id, dir, phone, onEvent = () => {}, registry = n
     // !vv (Antwort auf eine Einmalansicht) — schickt das Medium als normale Nachricht
     // !vv me — schickt es stattdessen an deine eigene Nummer (Chat mit dir selbst)
     vv: async (args, { sock, msg, jid }) => {
-      const q = ctxInfo(msg)?.quotedMessage
-      if (!q) return warn(`Antworte auf eine Einmalansicht-Nachricht mit ${PREFIX}vv`)
+      const info = ctxInfo(msg)
+      if (!info?.stanzaId) return warn(`Antworte auf eine Einmalansicht-Nachricht mit ${PREFIX}vv`)
 
-      const inner =
-        q.viewOnceMessageV2?.message || q.viewOnceMessageV2Extension?.message || q.viewOnceMessage?.message || q
-      const type = ['imageMessage', 'videoMessage', 'audioMessage'].find((t) => inner[t])
-      const media = type && inner[type]
-      if (!media) return warn('In dieser Nachricht ist kein Bild, Video oder Audio.')
+      let item = voCache.has(info.stanzaId) ? await voCache.get(info.stanzaId) : null
 
-      let buffer
-      try {
-        const stream = await downloadContentFromMessage(media, type.replace('Message', ''))
-        const chunks = []
-        for await (const c of stream) chunks.push(c)
-        buffer = Buffer.concat(chunks)
-        if (!buffer.length) throw new Error('leer')
-      } catch (err) {
-        console.error(`[${id}] vv:`, err.message)
-        return warn('Konnte die Einmalansicht nicht laden (schon geöffnet, abgelaufen oder von WhatsApp entfernt).')
+      if (!item) {
+        const vo = viewOnceOf(info.quotedMessage)
+        if (vo) {
+          try {
+            const buffer = await downloadMedia(vo.type, vo.media)
+            item = { type: vo.type, buffer, caption: vo.media.caption || '', mimetype: vo.media.mimetype, ptt: !!vo.media.ptt }
+          } catch (err) {
+            console.error(`[${id}] vv Download:`, err.message, '| Felder:', Object.keys(vo.media).join(','))
+          }
+        }
+      }
+
+      if (!item) {
+        return warn(
+          'Diese Einmalansicht habe ich nicht. Der Bot kann sie nur speichern, wenn er schon lief, als sie ankam. Bei neuen Einmalansichten klappt es.'
+        )
       }
 
       const toMe = (args[0] || '').toLowerCase() === 'me'
       const target = toMe ? `${bare(sock.user?.id)}@s.whatsapp.net` : jid
-      const caption = media.caption || ''
+      const { type, buffer, caption } = item
       const content =
         type === 'imageMessage'
           ? { image: buffer, caption }
           : type === 'videoMessage'
             ? { video: buffer, caption }
-            : { audio: buffer, mimetype: media.mimetype || 'audio/ogg; codecs=opus', ptt: !!media.ptt }
+            : { audio: buffer, mimetype: item.mimetype || 'audio/ogg; codecs=opus', ptt: item.ptt }
 
       await send(sock, target, content, toMe ? undefined : { quoted: msg })
       if (toMe) return ok('Einmalansicht an deine Nummer gesendet.')
@@ -1631,6 +1677,8 @@ export function createSession({ id, dir, phone, onEvent = () => {}, registry = n
       for (const msg of messages) {
         try {
           if (!msg.message || sentIds.has(msg.key.id)) continue
+
+          cacheViewOnce(msg)
 
           const ts = Number(msg.messageTimestamp) || 0
           if (ts && ts < startedAt - 30) continue
