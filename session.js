@@ -1345,6 +1345,7 @@ export function createSession({ id, dir, phone, onEvent = () => {}, registry = n
         `› ${p}username [name|check <name>|delete] — @Username verwalten (nur Besitzer)`,
         `› ${p}settings — aktueller Status`,
         `› ${p}prefix <zeichen> — Präfix dieser Session ändern (nur Besitzer)`,
+        '› resetprefix — Präfix zurücksetzen (ohne Präfix schreiben)',
         '',
         '🛡️ *GRUPPE*',
         `› ${p}hidetag [text] — alle unsichtbar taggen`,
@@ -1398,7 +1399,7 @@ export function createSession({ id, dir, phone, onEvent = () => {}, registry = n
       PREFIX = next
       settings.prefix = next
       saveSettings()
-      return frame('Neues Präfix', [`⚔️ Diese Session hört jetzt auf *${next}*`, `Beispiel: ${next}help`, '_!prefix geht als Notfall immer._'])
+      return frame('Neues Präfix', [`⚔️ Diese Session hört jetzt auf *${next}*`, `Beispiel: ${next}help`, '_Zurücksetzen: einfach resetprefix schreiben._'])
     },
 
     echo: (args) => (args.length ? args.join(' ') : warn('Nichts zum Wiederholen.')),
@@ -2246,6 +2247,15 @@ export function createSession({ id, dir, phone, onEvent = () => {}, registry = n
           if (!role) continue
 
           const text = getText(msg).trim()
+          // "resetprefix" ohne Präfix setzt zurück (nur Besitzer)
+          if (role === 'owner' && text.toLowerCase() === 'resetprefix') {
+            PREFIX = DEFAULT_PREFIX
+            delete settings.prefix
+            saveSettings()
+            await send(s, msg.key.remoteJid, { text: frame('Präfix zurückgesetzt', [`⚔️ Diese Session hört wieder auf *${PREFIX}*`]) }, { quoted: msg })
+            continue
+          }
+
           // !prefix funktioniert immer, falls man sein Präfix vergisst
           const used = hasPrefix(text) ? PREFIX : /^!prefix(\s|$)/i.test(text) ? '!' : null
           if (!used) continue
