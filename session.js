@@ -2317,4 +2317,129 @@ export function createSession({ id, dir, phone, onEvent = () => {}, registry = n
 
         status = 'reconnecting'
         console.log(`🔄 [${id}] Verbindung getrennt (Code ${code}), verbinde neu ...`)
-        reconn
+        reconnectTimer = setTimeout(() => start().catch((e) => console.error(`[${id}]`, e)), 3000)
+      }
+    })
+
+    s.ev.on('messages.upsert', async ({ messages, type }) => {
+      if (type !== 'notify' && type !== 'append') return
+
+      for (const msg of messages) {
+        try {
+          if (!msg.message) {
+            if (DEBUG && msg.messageStubType) {
+              console.log(`[${id}] Nachricht ohne Inhalt (Stub ${msg.messageStubType}) in ${msg.key.remoteJid} fromMe=${!!msg.key.fromMe} ${JSON.stringify(msg.messageStubParameters || []).slice(0, 150)}`)
+            }
+            continue
+          }
+          if (sentIds.has(msg.key.id)) continue
+
+          cacheViewOnce(msg)
+          cacheStickerSound(msg)
+
+          const ts = Number(msg.messageTimestamp) || 0
+          if (ts && ts < startedAt - 30) continue
+
+          if (DEBUG) {
+            console.log(`[${id}] Nachricht:`, type, 'fromMe=' + !!msg.key.fromMe, msg.key.remoteJid, Object.keys(msg.message).join(','))
+          }
+
+          // Autoread / Autotyping (nur bei Nachrichten anderer)
+          const chatJid = msg.key.remoteJid
+          if (!msg.key.fromMe && chatJid && chatJid !== 'status@broadcast') {
+            if (featureOn('autoread', chatJid)) s.readMessages([msg.key]).catch(() => {})
+            if (featureOn('autotyping', chatJid)) {
+              s.sendPresenceUpdate('composing', chatJid).catch(() => {})
+              setTimeout(() => s.sendPresenceUpdate('paused', chatJid).catch(() => {}), 3000)
+            }
+          }
+
+          if (await antilinkCheck(s, msg)) continue
+          if (await muteCheck(s, msg)) continue
+
+          const role = getRole(msg)
+          if (!role) continue
+
+          const text = getText(msg).trim()
+          // "resetprefix" ohne Präfix setzt zurück (nur Besitzer)
+          if (role === 'owner' && text.toLowerCase() === 'resetprefix') {
+            PREFIX = DEFAULT_PREFIX
+            delete settings.prefix
+            saveSettings()
+            await send(s, msg.key.remoteJid, { text: frame('Präfix zurückgesetzt', [`⚔️ Diese Session hört wieder auf *${PREFIX}*`]) }, { quoted: msg })
+            continue
+          }
+
+          // !prefix funktioniert immer, falls man sein Präfix vergisst
+          const used = hasPrefix(text) ? PREFIX : /^!prefix(\s|$)/i.test(text) ? '!' : null
+          if (!used) continue
+
+          const [rawName, ...args] = text.slice(used.length).trim().split(/\s+/)
+          const name = rawName.toLowerCase()
+          const handler = Object.hasOwn(commands, name) ? commands[name] : undefined
+          const jid = msg.key.remoteJid
+          const isGroup = jid.endsWith('@g.us')
+
+          if (!handler) {
+            if (/^[\p{L}\p{N}]+$/u.test(used)) continue
+            await send(s, jid, { text: `❓ Unbekannter Skill. ${PREFIX}help zeigt dein Menü.` }, { quoted: msg })
+            continue
+          }
+
+          console.log(`⚔️  [${id}] [${role}] ${used}${name}`)
+
+          if (OWNER_ONLY.has(name) && role !== 'owner') {
+            await send(s, jid, { text: '🔒 Das darf nur der schwarze Schwertkämpfer (Besitzer).' }, { quoted: msg })
+            continue
+          }
+
+          if (role === 'sudo' && settings.sudoBlocked?.includes(name)) {
+            await send(s, jid, { text: '🔒 Diesen Skill hat der Besitzer für Sudo gesperrt.' }, { quoted: msg })
+            continue
+          }
+
+          if (role === 'public' && !PUBLIC_ALLOWED.has(name)) {
+            await send(s, jid, { text: '🔒 Dieser Skill ist im öffentlichen Modus nicht verfügbar.' }, { quoted: msg })
+            continue
+          }
+
+          if (GROUP_ONLY.has(name) && !isGroup) {
+            await send(s, jid, { text: '🏰 Dieser Skill funktioniert nur in Gruppen.' }, { quoted: msg })
+            continue
+          }
+
+          const reply = await handler(args, { sock: s, msg, jid, role })
+          if (reply) await send(s, jid, { text: reply }, { quoted: msg })
+        } catch (err) {
+          console.error(`[${id}] Fehler bei Nachricht:`, err)
+          try {
+            await send(
+              s,
+              msg.key.remoteJid,
+              {
+                text: err.user
+                  ? `❌ ${err.message}`
+                  : '❌ Der Skill ist fehlgeschlagen. Bei Gruppenaktionen braucht der Bot Admin-Rechte.',
+              },
+              { quoted: msg }
+            )
+          } catch {}
+        }
+      }
+    })
+  }
+
+  return {
+    id,
+    phone,
+    start,
+    stop,
+    logout,
+    get status() {
+      return status
+    },
+    get number() {
+      return number
+    },
+  }
+}
