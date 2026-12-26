@@ -68,7 +68,19 @@ async function resolveLid(sock, jid) {
 
 const ctxInfo = (msg) => {
   const m = normalizeMessageContent(msg.message)
-  return (m?.extendedTextMessage || m?.imageMessage || m?.videoMessage)?.contextInfo
+  if (!m) return null
+  const seen = new Set()
+  const find = (value) => {
+    if (!value || typeof value !== 'object' || seen.has(value)) return null
+    seen.add(value)
+    if (value.contextInfo && typeof value.contextInfo === 'object') return value.contextInfo
+    for (const key of Object.keys(value)) {
+      const found = find(value[key])
+      if (found) return found
+    }
+    return null
+  }
+  return find(m)
 }
 
 const quotedText = (msg) => {
@@ -697,12 +709,34 @@ export function createSession({ id, dir, phone, onEvent = () => {}, registry = n
 
   const viewOnceOf = (message) => {
     const m = message || {}
-    const wrapped = m.viewOnceMessageV2?.message || m.viewOnceMessageV2Extension?.message || m.viewOnceMessage?.message
-    const src = wrapped || normalizeMessageContent(message) || {}
-    const type = ['imageMessage', 'videoMessage', 'audioMessage'].find((t) => src[t])
-    const media = type && src[type]
-    if (!media || !(wrapped || media.viewOnce)) return null
-    return { type, media }
+    const seen = new Set()
+    const find = (node, wrapped = false) => {
+      if (!node || typeof node !== 'object' || seen.has(node)) return null
+      seen.add(node)
+
+      for (const key of ['viewOnceMessageV2', 'viewOnceMessageV2Extension', 'viewOnceMessage', 'ephemeralMessage']) {
+        const inner = node[key]?.message
+        if (inner) {
+          const found = find(inner, true)
+          if (found) return found
+        }
+      }
+
+      const src = normalizeMessageContent(node) || node
+      const types = ['imageMessage', 'videoMessage', 'audioMessage', 'documentMessage']
+      for (const type of types) {
+        const media = src[type]
+        if (media && (wrapped || media.viewOnce)) return { type, media }
+      }
+
+      for (const key of Object.keys(src)) {
+        const found = find(src[key], wrapped)
+        if (found) return found
+      }
+      return null
+    }
+
+    return find(m, false)
   }
 
   const downloadMedia = async (type, media) => {
@@ -1354,7 +1388,9 @@ export function createSession({ id, dir, phone, onEvent = () => {}, registry = n
           ? { image: buffer, caption }
           : type === 'videoMessage'
             ? { video: buffer, caption }
-            : { audio: buffer, mimetype: item.mimetype || 'audio/ogg; codecs=opus', ptt: item.ptt }
+            : type === 'documentMessage'
+              ? { document: buffer, mimetype: item.mimetype || 'application/octet-stream', fileName: 'Einmalansicht' }
+              : { audio: buffer, mimetype: item.mimetype || 'audio/ogg; codecs=opus', ptt: item.ptt }
 
       await send(sock, target, content, toMe ? undefined : { quoted: msg })
       if (toMe) return ok('Einmalansicht an deine Nummer gesendet.')
