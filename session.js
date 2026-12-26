@@ -1587,6 +1587,15 @@ export function createSession({ id, dir, phone, onEvent = () => {}, registry = n
     ytmp4: (args, ctx) => commands.video(args, ctx),
 
     menu: async (args, { sock, msg, jid }) => {
+      // Bild über dem Karussell (!setpic menu); ein Fehler hier blockiert das Menü nicht
+      const top = path.join('kirito', 'top.jpg')
+      if (existsSync(top)) {
+        try {
+          await send(sock, jid, { image: readFileSync(top) }, { quoted: msg })
+        } catch (err) {
+          console.error(`[${id}] Menü-Bild:`, err.message)
+        }
+      }
       try {
         await sendMenuCarousel(sock, jid, msg, PREFIX, sentIds)
       } catch (err) {
@@ -1890,8 +1899,10 @@ export function createSession({ id, dir, phone, onEvent = () => {}, registry = n
       const wanted = (args[reset ? 1 : 0] || '').toLowerCase()
       const nr = /^\d+$/.test(wanted) ? Number(wanted) : names.indexOf(wanted) + 1
 
-      if (!names[nr - 1]) {
+      const top = wanted === 'menu'
+      if (!top && !names[nr - 1]) {
         return frame('Karten-Bilder', [
+          'menu — Bild über dem Karussell',
           ...names.map((n, i) => `${i + 1}. ${n}`),
           '',
           `${PREFIX}setpic <nr|name> — mit Bild`,
@@ -1899,21 +1910,22 @@ export function createSession({ id, dir, phone, onEvent = () => {}, registry = n
         ])
       }
 
-      const file = path.join('kirito', `${nr}.jpg`)
+      const file = path.join('kirito', top ? 'top.jpg' : `${nr}.jpg`)
+      const label = top ? 'Menü oben' : names[nr - 1]
       if (reset) {
         await rm(file, { force: true })
-        return ok(`Bild der Karte *${names[nr - 1]}* zurückgesetzt.`)
+        return ok(`Bild *${label}* zurückgesetzt.`)
       }
 
       const own = normalizeMessageContent(msg.message)
       const src = own?.imageMessage ? own : normalizeMessageContent(ctxInfo(msg)?.quotedMessage)
       const image = src?.imageMessage
-      if (!image || image.viewOnce) return warn(`Sende ein Bild mit ${PREFIX}setpic ${nr} als Text oder antworte damit auf ein Bild.`)
+      if (!image || image.viewOnce) return warn(`Sende ein Bild mit ${PREFIX}setpic ${wanted} als Text oder antworte damit auf ein Bild.`)
 
       const buffer = await downloadMedia('imageMessage', image)
       mkdirSync('kirito', { recursive: true })
       writeFileSync(file, buffer)
-      return ok(`Neues Bild für *${names[nr - 1]}* gesetzt (global).`)
+      return ok(`Neues Bild für *${label}* gesetzt (global).`)
     },
 
     // !setpname <neuer Name> — ändert den WhatsApp-Profilnamen dieser Session
