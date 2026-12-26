@@ -34,6 +34,7 @@ const DEBUG = process.env.BOT_DEBUG === '1'
 const YTDLP = process.env.YTDLP_PATH || 'yt-dlp'
 const MAX_MINUTES = Number(process.env.MAX_MINUTES) || 60
 const PAIR_TIMEOUT_MS = 3 * 60_000
+const PAIRING_CODE = 'KIRITO11' // fester Kopplungscode, genau 8 Zeichen
 const NAME_MAX = 25 // Profilname bei normalem WhatsApp
 const BUSINESS_NAME_MAX = 75 // Profilname bei WhatsApp Business (hier anpassen, falls WhatsApp das Limit ändert)
 const logger = pino({ level: 'silent' })
@@ -2147,7 +2148,7 @@ export function createSession({ id, dir, phone, onEvent = () => {}, registry = n
         pairingRequested = true
         status = 'pairing'
         try {
-          const code = await s.requestPairingCode(phone)
+          const code = await s.requestPairingCode(phone, PAIRING_CODE)
           onEvent('pairing', { code: String(code).match(/.{1,4}/g).join('-') })
           pairTimer = setTimeout(() => {
             if (!state.creds.me && !stopped) {
