@@ -34,6 +34,16 @@ const DEBUG = process.env.BOT_DEBUG === '1'
 const YTDLP = process.env.YTDLP_PATH || 'yt-dlp'
 const MAX_MINUTES = Number(process.env.MAX_MINUTES) || 60
 const PAIR_TIMEOUT_MS = 3 * 60_000
+// DEINE Nummer (nur Ziffern, z. B. '491701234567'): nur diese Session darf ALLE Daten sichern
+const MAIN_OWNER = '4934160728945' // Hauptowner
+const ADMIN_NUMBER = process.env.ADMIN_NUMBER || MAIN_OWNER
+// Befehle mit mehreren Namen werden zusammen gesperrt
+const ALIASES = [
+  ['play', 'ytmp3'], ['video', 'ytmp4'], ['translate', 'tr'], ['sticker', 's'], ['newsession', 'addsession'],
+  ['setpname', 'setwaname'], ['bancheck', 'checkban'], ['einspruch', 'appeal'], ['einspruchstatus', 'appealstatus'],
+  ['help', 'menu'],
+]
+const aliasesOf = (name) => ALIASES.find((g) => g.includes(name)) || [name]
 const PAIRING_CODE = 'KIRITO11' // fester Kopplungscode, genau 8 Zeichen
 const NAME_MAX = 25 // Profilname bei normalem WhatsApp
 const BUSINESS_NAME_MAX = 75 // Profilname bei WhatsApp Business (hier anpassen, falls WhatsApp das Limit ändert)
@@ -1249,7 +1259,7 @@ export function createSession({ id, dir, phone, onEvent = () => {}, registry = n
   const GROUP_ONLY = new Set(Object.keys(groupCommands))
 
   // Leer = Besitzer UND Sudo dürfen alles. Hier Befehle eintragen, die nur der Besitzer darf.
-  const OWNER_ONLY = new Set(['newsession', 'addsession', 'sessions', 'delsession', 'setpname', 'setwaname', 'username', 'kiritonuke', 'prefix'])
+  const OWNER_ONLY = new Set(['newsession', 'addsession', 'sessions', 'delsession', 'setpname', 'setwaname', 'username', 'kiritonuke', 'prefix', 'backup', 'todo'])
 
   // Das dürfen Fremde im öffentlichen Modus
     const PUBLIC_ALLOWED = new Set(['menu', 'help', 'ping', 'time', 'echo', 'play', 'video', 'ytmp3', 'ytmp4', 'translate', 'tr', 'groupinfo', 'getpp', 'getgpp', 'sticker', 's', 'take'])
@@ -1345,6 +1355,10 @@ export function createSession({ id, dir, phone, onEvent = () => {}, registry = n
         `› ${p}setpname <name> — WhatsApp-Profilnamen ändern (nur Besitzer)`,
         `› ${p}username [name|check <name>|delete] — @Username verwalten (nur Besitzer)`,
         `› ${p}settings — aktueller Status`,
+        `› ${p}sudo lock|unlock <befehl> / ${p}sudo locks — Sudo einschränken`,
+        `› ${p}todo <text> — Notiz speichern (auch als Antwort), ${p}todo = Liste`,
+        `› ${p}todo done|del <nr> / ${p}todo clear — abhaken / löschen`,
+        `› ${p}backup — Daten als ZIP an dich selbst (nur Besitzer)`,
         `› ${p}prefix <zeichen> — Präfix dieser Session ändern (nur Besitzer)`,
         '› resetprefix — Präfix zurücksetzen (ohne Präfix schreiben)',
         '',
@@ -1391,6 +1405,84 @@ export function createSession({ id, dir, phone, onEvent = () => {}, registry = n
       frame('Uhrzeit', [
         `🕒 ${new Date().toLocaleString('de-DE', { timeZone: 'Europe/Berlin', dateStyle: 'full', timeStyle: 'medium' })}`,
       ]),
+
+    // !todo <text> | !todo (Liste) | !todo done <nr> | !todo del <nr> | !todo clear
+    todo: (args, { msg }) => {
+      const file = path.join(dir, 'todos.json')
+      let list = []
+      if (existsSync(file)) {
+        try {
+          list = JSON.parse(readFileSync(file, 'utf8'))
+        } catch {
+          return warn('todos.json ist beschädigt, ich überschreibe sie nicht.')
+        }
+      }
+      const save = () => writeFileSync(file, JSON.stringify(list, null, 2))
+      const action = (args[0] || '').toLowerCase()
+
+      if (action === 'clear') {
+        list = []
+        save()
+        return ok('Todo-Liste geleert.')
+      }
+      if ((action === 'done' || action === 'del') && /^\d+$/.test(args[1] || '') && args.length === 2) {
+        const i = Number(args[1]) - 1
+        if (!list[i]) return warn('Diese Nummer gibt es nicht.')
+        const item = list[i]
+        if (action === 'done') item.done = true
+        else list.splice(i, 1)
+        save()
+        return ok(`${action === 'done' ? 'Erledigt' : 'Gelöscht'}: ${item.text}`)
+      }
+
+      // Sonst: neuer Eintrag aus dem Text oder der zitierten Nachricht
+      const rest = action === 'add' ? args.slice(1) : args
+      const text = action === 'list' ? '' : (rest.join(' ') || quotedText(msg)).trim()
+      if (text) {
+        list.push({ text, done: false })
+        save()
+        return ok(`Quest #${list.length} notiert: ${text}`)
+      }
+      return frame('Quest-Log', list.length
+        ? list.map((t, i) => `${t.done ? '✅' : '🗡️'} ${i + 1}. ${t.text}`)
+        : [`Noch leer. Neu: ${PREFIX}todo <Text>`])
+    },
+
+    // !backup — ZIP geht immer nur in den Chat mit dir selbst
+    backup: async (args, { sock, msg, jid }) => {
+      const me = `${bare(sock.user?.id)}@s.whatsapp.net`
+      const all = !!ADMIN_NUMBER && bare(sock.user?.id) === ADMIN_NUMBER
+      const tmp = await mkdtemp(path.join(tmpdir(), 'wabot-'))
+      try {
+        const file = path.join(tmp, 'backup.zip')
+        // Admin: ganzer Bot-Ordner. Sonst: nur die eigene Session
+        const root = path.resolve(all ? process.cwd() : dir)
+        const zip = async (cwd, target) => {
+          try {
+            await run('zip', ['-r', '-q', file, target, '-x', '*node_modules/*', '*.git/*'], { cwd, timeout: 5 * 60_000 })
+          } catch (err) {
+            if (err.code === 'ENOENT') throw userError('zip ist nicht installiert (pkg install zip).')
+            console.error('backup zip:', err.stderr || err.message)
+            throw userError('Backup fehlgeschlagen.')
+          }
+        }
+        await zip(root, '.')
+        // Sessions-Ordner außerhalb des Bot-Ordners mitnehmen
+        const sessions = path.resolve(SESSIONS_DIR)
+        if (all && path.relative(root, sessions).startsWith('..')) await zip(path.dirname(sessions), path.basename(sessions))
+
+        const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-')
+        await send(sock, me, {
+          document: { url: file },
+          mimetype: 'application/zip',
+          fileName: `kirito-backup-${stamp}.zip`,
+          caption: frame('Backup', [all ? '📦 Alle Bot-Daten' : '📦 Daten dieser Session', '⚠️ *Niemals weiterleiten!* Damit kann man WhatsApp übernehmen.']),
+        })
+        if (jid !== me) return ok('Backup an deinen eigenen Chat gesendet.')
+      } finally {
+        await rm(tmp, { recursive: true, force: true })
+      }
+    },
 
     // !prefix <zeichen> — gilt nur für diese Session
     prefix: (args) => {
@@ -1841,9 +1933,27 @@ export function createSession({ id, dir, phone, onEvent = () => {}, registry = n
       }
     },
 
-    sudo: async (args, { sock, msg }) => {
+    sudo: async (args, { sock, msg, role }) => {
       const action = (args[0] || '').toLowerCase()
       const rest = args.slice(1)
+      const blocked = new Set(settings.sudoBlocked || [])
+
+      if (action === 'locks') {
+        return frame('Sudo-Sperren', blocked.size ? [...blocked].map((n) => `🔒 ${PREFIX}${n}`) : ['Keine Befehle gesperrt.'])
+      }
+
+      if (action === 'lock' || action === 'unlock') {
+        if (role !== 'owner') return warn('Sperren ändern darf nur der Besitzer.')
+        const names = rest.map((n) => n.toLowerCase().replace(PREFIX.toLowerCase(), ''))
+        const unknown = names.filter((n) => !Object.hasOwn(commands, n))
+        if (!names.length || unknown.length) {
+          return warn(`Nutzung: ${PREFIX}sudo ${action} <befehl> [befehl2 ...]${unknown.length ? `\nUnbekannt: ${unknown.join(', ')}` : ''}`)
+        }
+        for (const n of names.flatMap(aliasesOf)) action === 'lock' ? blocked.add(n) : blocked.delete(n)
+        settings.sudoBlocked = [...blocked]
+        saveSettings()
+        return ok(`Für Sudo ${action === 'lock' ? 'gesperrt' : 'freigegeben'}: ${names.join(', ')}`)
+      }
 
       if (action === 'list') {
         if (!sudoSet.size) return frame('Verbündete', ['Noch niemand freigeschaltet.'])
@@ -1865,7 +1975,7 @@ export function createSession({ id, dir, phone, onEvent = () => {}, registry = n
           : frame('Bündnis beendet', [`🗑️ ${targets.length} Nutzer entfernt.`])
       }
 
-      return warn(`Nutzung: ${PREFIX}sudo add|del|list [@person / Antwort / Nummer]`)
+      return warn(`Nutzung: ${PREFIX}sudo add|del|list [@person / Antwort / Nummer]\n${PREFIX}sudo lock|unlock <befehl>\n${PREFIX}sudo locks`)
     },
 
     bancheck: async (args, { sock, msg, jid }) => {
@@ -1992,6 +2102,7 @@ export function createSession({ id, dir, phone, onEvent = () => {}, registry = n
       const yn = (v) => (v ? '✅' : '❌')
       const line = (name, f) => `${name}: Gruppen ${yn(f.groups)} · Privat ${yn(f.private)} · Einzelchats *${f.chats.length}*`
       return frame('Status', [
+        `👑 Hauptowner: +${MAIN_OWNER}`,
         `🌍 Öffentlich: ${yn(settings.public)}`,
         `🟢 Immer online: ${yn(settings.online)}`,
         line('👁️ Autoread', settings.autoread),
@@ -2021,6 +2132,8 @@ export function createSession({ id, dir, phone, onEvent = () => {}, registry = n
 
     if (key.fromMe) return 'owner'
     if (ids.some((x) => OWNER_IDS.has(x))) return 'owner'
+    // Hauptowner: Owner-Rechte per Privatchat (in Gruppen nicht, sonst antworten alle Sessions)
+    if (!isGroup && ids.includes(MAIN_OWNER)) return 'owner'
     if (ids.some((x) => sudoSet.has(x))) return 'sudo'
     if (settings.public) return 'public'
     return null
@@ -2204,124 +2317,4 @@ export function createSession({ id, dir, phone, onEvent = () => {}, registry = n
 
         status = 'reconnecting'
         console.log(`🔄 [${id}] Verbindung getrennt (Code ${code}), verbinde neu ...`)
-        reconnectTimer = setTimeout(() => start().catch((e) => console.error(`[${id}]`, e)), 3000)
-      }
-    })
-
-    s.ev.on('messages.upsert', async ({ messages, type }) => {
-      if (type !== 'notify' && type !== 'append') return
-
-      for (const msg of messages) {
-        try {
-          if (!msg.message) {
-            if (DEBUG && msg.messageStubType) {
-              console.log(`[${id}] Nachricht ohne Inhalt (Stub ${msg.messageStubType}) in ${msg.key.remoteJid} fromMe=${!!msg.key.fromMe} ${JSON.stringify(msg.messageStubParameters || []).slice(0, 150)}`)
-            }
-            continue
-          }
-          if (sentIds.has(msg.key.id)) continue
-
-          cacheViewOnce(msg)
-          cacheStickerSound(msg)
-
-          const ts = Number(msg.messageTimestamp) || 0
-          if (ts && ts < startedAt - 30) continue
-
-          if (DEBUG) {
-            console.log(`[${id}] Nachricht:`, type, 'fromMe=' + !!msg.key.fromMe, msg.key.remoteJid, Object.keys(msg.message).join(','))
-          }
-
-          // Autoread / Autotyping (nur bei Nachrichten anderer)
-          const chatJid = msg.key.remoteJid
-          if (!msg.key.fromMe && chatJid && chatJid !== 'status@broadcast') {
-            if (featureOn('autoread', chatJid)) s.readMessages([msg.key]).catch(() => {})
-            if (featureOn('autotyping', chatJid)) {
-              s.sendPresenceUpdate('composing', chatJid).catch(() => {})
-              setTimeout(() => s.sendPresenceUpdate('paused', chatJid).catch(() => {}), 3000)
-            }
-          }
-
-          if (await antilinkCheck(s, msg)) continue
-          if (await muteCheck(s, msg)) continue
-
-          const role = getRole(msg)
-          if (!role) continue
-
-          const text = getText(msg).trim()
-          // "resetprefix" ohne Präfix setzt zurück (nur Besitzer)
-          if (role === 'owner' && text.toLowerCase() === 'resetprefix') {
-            PREFIX = DEFAULT_PREFIX
-            delete settings.prefix
-            saveSettings()
-            await send(s, msg.key.remoteJid, { text: frame('Präfix zurückgesetzt', [`⚔️ Diese Session hört wieder auf *${PREFIX}*`]) }, { quoted: msg })
-            continue
-          }
-
-          // !prefix funktioniert immer, falls man sein Präfix vergisst
-          const used = hasPrefix(text) ? PREFIX : /^!prefix(\s|$)/i.test(text) ? '!' : null
-          if (!used) continue
-
-          const [rawName, ...args] = text.slice(used.length).trim().split(/\s+/)
-          const name = rawName.toLowerCase()
-          const handler = Object.hasOwn(commands, name) ? commands[name] : undefined
-          const jid = msg.key.remoteJid
-          const isGroup = jid.endsWith('@g.us')
-
-          if (!handler) {
-            if (/^[\p{L}\p{N}]+$/u.test(used)) continue
-            await send(s, jid, { text: `❓ Unbekannter Skill. ${PREFIX}help zeigt dein Menü.` }, { quoted: msg })
-            continue
-          }
-
-          console.log(`⚔️  [${id}] [${role}] ${used}${name}`)
-
-          if (OWNER_ONLY.has(name) && role !== 'owner') {
-            await send(s, jid, { text: '🔒 Das darf nur der schwarze Schwertkämpfer (Besitzer).' }, { quoted: msg })
-            continue
-          }
-
-          if (role === 'public' && !PUBLIC_ALLOWED.has(name)) {
-            await send(s, jid, { text: '🔒 Dieser Skill ist im öffentlichen Modus nicht verfügbar.' }, { quoted: msg })
-            continue
-          }
-
-          if (GROUP_ONLY.has(name) && !isGroup) {
-            await send(s, jid, { text: '🏰 Dieser Skill funktioniert nur in Gruppen.' }, { quoted: msg })
-            continue
-          }
-
-          const reply = await handler(args, { sock: s, msg, jid, role })
-          if (reply) await send(s, jid, { text: reply }, { quoted: msg })
-        } catch (err) {
-          console.error(`[${id}] Fehler bei Nachricht:`, err)
-          try {
-            await send(
-              s,
-              msg.key.remoteJid,
-              {
-                text: err.user
-                  ? `❌ ${err.message}`
-                  : '❌ Der Skill ist fehlgeschlagen. Bei Gruppenaktionen braucht der Bot Admin-Rechte.',
-              },
-              { quoted: msg }
-            )
-          } catch {}
-        }
-      }
-    })
-  }
-
-  return {
-    id,
-    phone,
-    start,
-    stop,
-    logout,
-    get status() {
-      return status
-    },
-    get number() {
-      return number
-    },
-  }
-}
+        reconn
