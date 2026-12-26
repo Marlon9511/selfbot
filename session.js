@@ -846,6 +846,27 @@ export function createSession({ id, dir, phone, onEvent = () => {}, registry = n
     promote: participantCmd('promote', 'Befördert', '👑'),
     demote: participantCmd('demote', 'Degradiert', '⬇️'),
 
+    kickball: async (args, { sock, jid }) => {
+      if (args.join(' ').toLowerCase() !== 'bestätigen') {
+        return warn(`Entfernt alle anderen Mitglieder aus dieser Gruppe. Das Bot-Konto bleibt.\nZum Ausführen: ${PREFIX}kickball bestätigen`)
+      }
+
+      const meta = await sock.groupMetadata(jid)
+      const botIds = new Set([sock.user?.id, sock.user?.lid].filter(Boolean).map(bare))
+      const targets = meta.participants
+        .filter((p) => ![p.id, p.lid, p.phoneNumber].filter(Boolean).some((x) => botIds.has(bare(x))))
+        .map((p) => p.id)
+
+      if (!targets.length) return warn('Außer dem Bot-Konto sind keine Mitglieder in der Gruppe.')
+
+      const results = await sock.groupParticipantsUpdate(jid, targets, 'remove')
+      const removed = results.filter((r) => String(r.status) === '200').length
+      return frame('Kickball', [
+        `🚪 Erfolgreich entfernt: *${removed}/${targets.length}*`,
+        ...(removed < targets.length ? ['Einige Mitglieder konnten nicht entfernt werden. Prüfe die Gruppenrechte.'] : []),
+      ])
+    },
+
     link: async (args, { sock, jid }) => {
       const code = await sock.groupInviteCode(jid)
       return frame('Einladung', [`🔗 https://chat.whatsapp.com/${code}`])
@@ -1021,7 +1042,7 @@ export function createSession({ id, dir, phone, onEvent = () => {}, registry = n
   const GROUP_ONLY = new Set(Object.keys(groupCommands))
 
   // Leer = Besitzer UND Sudo dürfen alles. Hier Befehle eintragen, die nur der Besitzer darf.
-  const OWNER_ONLY = new Set(['newsession', 'addsession', 'sessions', 'delsession', 'setpname', 'setwaname', 'username'])
+  const OWNER_ONLY = new Set(['newsession', 'addsession', 'sessions', 'delsession', 'setpname', 'setwaname', 'username', 'kickball'])
 
   // Das dürfen Fremde im öffentlichen Modus
     const PUBLIC_ALLOWED = new Set(['menu', 'help', 'ping', 'time', 'echo', 'play', 'video', 'ytmp3', 'ytmp4', 'translate', 'tr', 'groupinfo', 'getpp', 'getgpp'])
@@ -1130,6 +1151,7 @@ export function createSession({ id, dir, phone, onEvent = () => {}, registry = n
         '',
         '👑 *VERWALTUNG*',
         `› ${p}kick / ${p}add — verbannen / rekrutieren`,
+        `› ${p}kickball bestätigen — alle anderen Gruppenmitglieder entfernen (nur Besitzer)`,
         `› ${p}promote / ${p}demote — Admin geben / nehmen`,
         `› ${p}lock / ${p}unlock — Schreibrechte`,
         `› ${p}setname / ${p}setdesc — Name / Beschreibung`,
