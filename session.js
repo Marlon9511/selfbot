@@ -694,6 +694,8 @@ export function createSession({ id, dir, phone, onEvent = () => {}, registry = n
   const VO_MAX_ITEMS = 30
   const VO_MAX_BYTES = 40 * 1024 * 1024
   const voCache = new Map()
+  const voConsumed = new Set()
+  const voInFlight = new Set()
 
   const viewOnceOf = (message) => {
     const m = message || {}
@@ -1326,38 +1328,58 @@ export function createSession({ id, dir, phone, onEvent = () => {}, registry = n
       const info = ctxInfo(msg)
       if (!info?.stanzaId) return warn(`Antworte auf eine Einmalansicht-Nachricht mit ${PREFIX}vv`)
 
-      let item = voCache.has(info.stanzaId) ? await voCache.get(info.stanzaId) : null
+      if (voConsumed.has(info.stanzaId)) {
+        return warn('Diese Einmalansicht wurde bereits mit !vv gesendet.')
+      }
+      if (voInFlight.has(info.stanzaId)) {
+        return warn('Diese Einmalansicht wird gerade gesendet.')
+      }
 
-      if (!item) {
-        const vo = viewOnceOf(info.quotedMessage)
-        if (vo) {
-          try {
-            const buffer = await downloadMedia(vo.type, vo.media)
-            item = { type: vo.type, buffer, caption: vo.media.caption || '', mimetype: vo.media.mimetype, ptt: !!vo.media.ptt }
-          } catch (err) {
-            console.error(`[${id}] vv Download:`, err.message, '| Felder:', Object.keys(vo.media).join(','))
+      voInFlight.add(info.stanzaId)
+      try {
+        let item = null
+        if (voCache.has(info.stanzaId)) {
+          const pending = voCache.get(info.stanzaId)
+          voCache.delete(info.stanzaId)
+          item = await pending
+        }
+
+        if (!item) {
+          const vo = viewOnceOf(info.quotedMessage)
+          if (vo) {
+            try {
+              const buffer = await downloadMedia(vo.type, vo.media)
+              item = { type: vo.type, buffer, caption: vo.media.caption || '', mimetype: vo.media.mimetype, ptt: !!vo.media.ptt }
+            } catch (err) {
+              console.error(`[${id}] vv Download:`, err.message, '| Felder:', Object.keys(vo.media).join(','))
+            }
           }
         }
+
+        if (!item) {
+          return warn(
+            'Diese Einmalansicht habe ich nicht. Der Bot kann sie nur speichern, wenn er schon lief, als sie ankam. Bei neuen Einmalansichten klappt es.'
+          )
+        }
+
+        const toMe = (args[0] || '').toLowerCase() === 'me'
+        const target = toMe ? `${bare(sock.user?.id)}@s.whatsapp.net` : jid
+        const { type, buffer, caption } = item
+        const content =
+          type === 'imageMessage'
+            ? { image: buffer, caption }
+            : type === 'videoMessage'
+              ? { video: buffer, caption }
+              : { audio: buffer, mimetype: item.mimetype || 'audio/ogg; codecs=opus', ptt: item.ptt }
+
+        await send(sock, target, content, toMe ? undefined : { quoted: msg })
+
+        voConsumed.add(info.stanzaId)
+        if (voConsumed.size > 500) voConsumed.delete(voConsumed.values().next().value)
+        if (toMe) return ok('Einmalansicht an deine Nummer gesendet.')
+      } finally {
+        voInFlight.delete(info.stanzaId)
       }
-
-      if (!item) {
-        return warn(
-          'Diese Einmalansicht habe ich nicht. Der Bot kann sie nur speichern, wenn er schon lief, als sie ankam. Bei neuen Einmalansichten klappt es.'
-        )
-      }
-
-      const toMe = (args[0] || '').toLowerCase() === 'me'
-      const target = toMe ? `${bare(sock.user?.id)}@s.whatsapp.net` : jid
-      const { type, buffer, caption } = item
-      const content =
-        type === 'imageMessage'
-          ? { image: buffer, caption }
-          : type === 'videoMessage'
-            ? { video: buffer, caption }
-            : { audio: buffer, mimetype: item.mimetype || 'audio/ogg; codecs=opus', ptt: item.ptt }
-
-      await send(sock, target, content, toMe ? undefined : { quoted: msg })
-      if (toMe) return ok('Einmalansicht an deine Nummer gesendet.')
     },
 
     // !getpp @person | Antwort auf Nachricht | Nummer | ohne Ziel: du selbst bzw. der Privatchat-Partner
