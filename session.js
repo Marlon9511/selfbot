@@ -701,7 +701,13 @@ export function createSession({ id, dir, phone, onEvent = () => {}, registry = n
     const src = wrapped || normalizeMessageContent(message) || {}
     const type = ['imageMessage', 'videoMessage', 'audioMessage'].find((t) => src[t])
     const media = type && src[type]
-    if (!media || !(wrapped || media.viewOnce)) return null
+    if (!media) {
+      // Einmal-Text
+      const text = src.extendedTextMessage?.text || src.conversation
+      if (text && (wrapped || src.extendedTextMessage?.viewOnce)) return { type: 'text', media: { text } }
+      return null
+    }
+    if (!(wrapped || media.viewOnce)) return null
     return { type, media }
   }
 
@@ -729,6 +735,11 @@ export function createSession({ id, dir, phone, onEvent = () => {}, registry = n
     if (!msg.key?.id || voCache.has(msg.key.id)) return
     console.log(`[${id}] Einmalansicht erkannt: ${msg.key.id} fromMe=${!!msg.key.fromMe} Felder: ${Object.keys(vo.media).join(',')}`)
     const { type, media } = vo
+    if (type === 'text') {
+      voCache.set(msg.key.id, Promise.resolve({ type, text: media.text }))
+      if (voCache.size > VO_MAX_ITEMS) voCache.delete(voCache.keys().next().value)
+      return
+    }
     const job = downloadMedia(type, media)
       .then((buffer) => {
         console.log(`[${id}] Einmalansicht gespeichert: ${msg.key.id} (${type.replace('Message', '')}, ${Math.round(buffer.length / 1024)} KB)`)
@@ -1330,7 +1341,9 @@ export function createSession({ id, dir, phone, onEvent = () => {}, registry = n
 
       if (!item) {
         const vo = viewOnceOf(info.quotedMessage)
-        if (vo) {
+        if (vo?.type === 'text') {
+          item = { type: 'text', text: vo.media.text }
+        } else if (vo) {
           try {
             const buffer = await downloadMedia(vo.type, vo.media)
             item = { type: vo.type, buffer, caption: vo.media.caption || '', mimetype: vo.media.mimetype, ptt: !!vo.media.ptt }
@@ -1350,10 +1363,12 @@ export function createSession({ id, dir, phone, onEvent = () => {}, registry = n
       const target = toMe ? `${bare(sock.user?.id)}@s.whatsapp.net` : jid
       const { type, buffer, caption } = item
       const content =
-        type === 'imageMessage'
+        type === 'text'
+          ? { text: frame('Einmal-Text', [item.text]) }
+          : type === 'imageMessage'
           ? { image: buffer, caption }
           : type === 'videoMessage'
-            ? { video: buffer, caption }
+            ? { video: buffer, caption, mimetype: item.mimetype || 'video/mp4' }
             : { audio: buffer, mimetype: item.mimetype || 'audio/ogg; codecs=opus', ptt: item.ptt }
 
       await send(sock, target, content, toMe ? undefined : { quoted: msg })
