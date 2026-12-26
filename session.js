@@ -1398,6 +1398,7 @@ export function createSession({ id, dir, phone, onEvent = () => {}, registry = n
           cmd('sessions', 'Liste'),
           cmd('delsession <id>', 'löschen'),
           cmd('backup', 'Daten als ZIP'),
+          cmd('setpic <karte>', 'Menü-Bild (Hauptowner)'),
         ]),
         '',
         ...box('🎭 *REAKTIONEN*', reactions),
@@ -2150,13 +2151,26 @@ export function createSession({ id, dir, phone, onEvent = () => {}, registry = n
     if (key.fromMe) return 'owner'
     if (ids.some((x) => OWNER_IDS.has(x))) return 'owner'
     // Hauptowner: Owner-Rechte per Privatchat (in Gruppen nicht, sonst antworten alle Sessions)
-    if (!isGroup && ids.includes(MAIN_OWNER)) return 'owner'
+    if (!isGroup && isMainOwner(msg)) return 'owner'
     if (ids.some((x) => sudoSet.has(x))) return 'sudo'
     if (settings.public) return 'public'
     return null
   }
 
   const hasPrefix = (text) => text.toLowerCase().startsWith(PREFIX.toLowerCase())
+
+  // true = Absender ist der Hauptowner (für globale Befehle wie !setpic, auch in Gruppen)
+  function isMainOwner(msg) {
+    const key = msg.key
+    const chat = key.remoteJid
+    if (!chat) return false
+    const isGroup = chat.endsWith('@g.us')
+    const ids = (isGroup ? [key.participant, key.participantAlt] : [chat, key.remoteJidAlt, key.participant, key.participantAlt])
+      .filter(Boolean)
+      .map(bare)
+    if (key.fromMe && bare(sock?.user?.id) === MAIN_OWNER) return true
+    return ids.includes(MAIN_OWNER)
+  }
 
   // ---------- Antilink: true = Nachricht wurde behandelt ----------
   async function antilinkCheck(s, msg) {
@@ -2425,7 +2439,7 @@ export function createSession({ id, dir, phone, onEvent = () => {}, registry = n
             continue
           }
 
-          const reply = await handler(args, { sock: s, msg, jid, role })
+          const reply = await handler(args, { sock: s, msg, jid, role, mainOwner: isMainOwner(msg) })
           if (reply) await send(s, jid, { text: reply }, { quoted: msg })
         } catch (err) {
           console.error(`[${id}] Fehler bei Nachricht:`, err)
