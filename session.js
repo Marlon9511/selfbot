@@ -586,6 +586,106 @@ async function gifToMp4(gifUrl) {
   }
 }
 
+// ---------- Sticker ----------
+async function toStickerWebp(buffer, animated) {
+  const dir = await mkdtemp(path.join(tmpdir(), 'wabot-'))
+  try {
+    const input = path.join(dir, 'in')
+    const out = path.join(dir, 'out.webp')
+    writeFileSync(input, buffer)
+    const fit =
+      'scale=512:512:force_original_aspect_ratio=decrease,format=rgba,pad=512:512:(ow-iw)/2:(oh-ih)/2:color=0x00000000'
+    // Animierte Sticker dürfen ca. 500 KB groß sein: bei Bedarf stärker komprimieren
+    for (const quality of animated ? [50, 30, 15] : [80]) {
+      const args = animated
+        ? ['-y', '-t', '6', '-i', input, '-vf', `fps=12,${fit}`, '-an', '-loop', '0']
+        : ['-y', '-i', input, '-vf', fit, '-frames:v', '1']
+      try {
+        await run('ffmpeg', [...args, '-c:v', 'libwebp', '-q:v', String(quality), out], { timeout: 90_000 })
+      } catch (err) {
+        if (err.code === 'ENOENT') throw userError('ffmpeg ist nicht installiert (pkg install ffmpeg).')
+        console.error('sticker ffmpeg:', err.stderr || err.message)
+        throw userError('Sticker konnte nicht erstellt werden.')
+      }
+      const webp = await readFile(out)
+      if (!animated || webp.length <= 500 * 1024) return webp
+    }
+    throw userError('Video zu groß für einen Sticker. Nimm ein kürzeres.')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+}
+
+// Text -> Sticker (weiße Schrift auf dunklem Feld)
+const FONTS = [
+  process.env.STICKER_FONT,
+  '/system/fonts/Roboto-Regular.ttf',
+  '/system/fonts/DroidSans.ttf',
+  '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',
+]
+
+async function textToStickerWebp(text) {
+  const font = FONTS.find((f) => f && existsSync(f))
+  if (!font) throw userError('Keine Schrift gefunden. Setze STICKER_FONT auf eine .ttf-Datei.')
+
+  // Schrift verkleinern, bis der umgebrochene Text passt
+  let size = 76
+  let lines
+  for (;;) {
+    const width = Math.floor(460 / (size * 0.6))
+    lines = []
+    for (const paragraph of text.split('\n')) {
+      let line = ''
+      for (let word of paragraph.split(/\s+/)) {
+        while (word.length > width) {
+          if (line) lines.push(line)
+          line = ''
+          lines.push(word.slice(0, width))
+          word = word.slice(width)
+        }
+        if (line && line.length + word.length + 1 > width) {
+          lines.push(line)
+          line = word
+        } else line = line ? `${line} ${word}` : word
+      }
+      lines.push(line)
+    }
+    if (lines.length * size * 1.25 <= 460 || size <= 24) break
+    size -= 4
+  }
+
+  const dir = await mkdtemp(path.join(tmpdir(), 'wabot-'))
+  try {
+    const textFile = path.join(dir, 'text.txt')
+    const out = path.join(dir, 'out.webp')
+    writeFileSync(textFile, lines.join('\n'))
+    const draw = `drawtext=fontfile=${font}:textfile=${textFile}:expansion=none:fontcolor=white:fontsize=${size}:x=(w-text_w)/2:y=(h-text_h)/2`
+    await run('ffmpeg', ['-y', '-f', 'lavfi', '-i', 'color=c=0x111111:s=512x512', '-vf', draw, '-frames:v', '1', '-c:v', 'libwebp', out], { timeout: 60_000 })
+    return await readFile(out)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+}
+
+// Paketname und Autor in die WebP-Datei schreiben
+async function setStickerInfo(webp, pack, author) {
+  let WebP
+  try {
+    WebP = (await import('node-webpmux')).default
+  } catch {
+    throw userError('Paket fehlt: npm i node-webpmux')
+  }
+  const json = Buffer.from(
+    JSON.stringify({ 'sticker-pack-id': 'kirito-bot', 'sticker-pack-name': pack, 'sticker-pack-publisher': author, emojis: ['⚔️'] })
+  )
+  const head = Buffer.from([0x49, 0x49, 0x2a, 0x00, 0x08, 0, 0, 0, 0x01, 0, 0x41, 0x57, 0x07, 0, 0, 0, 0, 0, 0x16, 0, 0, 0])
+  head.writeUInt32LE(json.length, 14)
+  const img = new WebP.Image()
+  await img.load(webp)
+  img.exif = Buffer.concat([head, json])
+  return await img.save(null)
+}
+
 // LID -> Telefonnummer (null, wenn unbekannt)
 async function resolvePn(sock, jid) {
   try {
@@ -1089,7 +1189,7 @@ export function createSession({ id, dir, phone, onEvent = () => {}, registry = n
   const OWNER_ONLY = new Set(['newsession', 'addsession', 'sessions', 'delsession', 'setpname', 'setwaname', 'username', 'kiritonuke'])
 
   // Das dürfen Fremde im öffentlichen Modus
-    const PUBLIC_ALLOWED = new Set(['menu', 'help', 'ping', 'time', 'echo', 'play', 'video', 'ytmp3', 'ytmp4', 'translate', 'tr', 'groupinfo', 'getpp', 'getgpp'])
+    const PUBLIC_ALLOWED = new Set(['menu', 'help', 'ping', 'time', 'echo', 'play', 'video', 'ytmp3', 'ytmp4', 'translate', 'tr', 'groupinfo', 'getpp', 'getgpp', 'sticker', 's', 'take'])
 
   // ---------- Reaktions-Befehle (!hug @person, oder als Antwort auf eine Nachricht) ----------
   const reactionCommand = (name) => async (args, { sock, msg, jid, role }) => {
@@ -1160,6 +1260,8 @@ export function createSession({ id, dir, phone, onEvent = () => {}, registry = n
         `› ${p}device — Gerät, Version, Land, Anbieter und Msg-ID (Antwort auf Nachricht)`,
         `› ${p}getpp [@person] — Profilbild holen (auch als Antwort auf Nachricht)`,
         `› ${p}getgpp — Gruppenbild holen`,
+        `› ${p}sticker / ${p}s [name] — Sticker aus Bild, Video, Gif oder Nachricht`,
+        `› ${p}take [name] — Sticker übernehmen (Antwort darauf)`,
         `› ${p}vv — Einmalansicht als normale Nachricht (Antwort darauf; ${p}vv me = an dich selbst)`,
         '',
         '🔎 *BAN-CHECK (Besitzer & Sudo)*',
@@ -1252,6 +1354,41 @@ export function createSession({ id, dir, phone, onEvent = () => {}, registry = n
           : { video: { url: file }, mimetype: 'video/mp4', caption }
         await send(sock, jid, content, { quoted: msg })
       })
+    },
+
+    // !sticker [Paketname] — Bild/Video/Gif senden oder darauf antworten
+    sticker: async (args, { sock, msg, jid }) => {
+      const own = normalizeMessageContent(msg.message)
+      const quoted = normalizeMessageContent(ctxInfo(msg)?.quotedMessage)
+      const src = own?.imageMessage || own?.videoMessage ? own : quoted
+      const type = ['imageMessage', 'videoMessage'].find((t) => src?.[t])
+      if (!type) {
+        // Antwort auf Nachricht: deren Text, args = Paketname. Sonst: args = Text
+        const fromQuote = quotedText(msg)
+        const text = (fromQuote || args.join(' ')).trim()
+        if (!text) return warn(`Antworte mit ${PREFIX}sticker auf Bild, Video oder Nachricht, oder schreibe ${PREFIX}sticker <Text>.`)
+        const pack = (fromQuote && args.join(' ')) || 'Kirito-Bot'
+        const image = await textToStickerWebp(text.slice(0, 300))
+        const sticker = await setStickerInfo(image, pack, msg.pushName || 'Kirito')
+        await send(sock, jid, { sticker }, { quoted: msg })
+        return
+      }
+      if (src[type].viewOnce) return warn('Aus Einmalansichten mache ich keine Sticker.')
+
+      const webp = await toStickerWebp(await downloadMedia(type, src[type]), type === 'videoMessage')
+      const sticker = await setStickerInfo(webp, args.join(' ') || 'Kirito-Bot', msg.pushName || 'Kirito')
+      await send(sock, jid, { sticker }, { quoted: msg })
+    },
+    s: (args, ctx) => commands.sticker(args, ctx),
+
+    // !take [Paketname] — Antwort auf Sticker: unter eigenem Namen neu senden
+    take: async (args, { sock, msg, jid }) => {
+      const media = normalizeMessageContent(ctxInfo(msg)?.quotedMessage)?.stickerMessage
+      if (!media) return warn(`Antworte auf einen Sticker mit ${PREFIX}take [Name]`)
+      if (media.isLottie) return warn('Lottie-Sticker kann ich nicht übernehmen.')
+      const name = msg.pushName || 'Kirito'
+      const sticker = await setStickerInfo(await downloadMedia('stickerMessage', media), args.join(' ') || name, name)
+      await send(sock, jid, { sticker }, { quoted: msg })
     },
 
     ytmp3: (args, ctx) => commands.play(args, ctx),
