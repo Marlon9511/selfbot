@@ -596,6 +596,15 @@ async function resolvePn(sock, jid) {
   }
 }
 
+// true = Kopplung wurde wirklich abgeschlossen
+const isPaired = (dir) => {
+  try {
+    return !!JSON.parse(readFileSync(path.join(dir, 'auth', 'creds.json'), 'utf8')).account
+  } catch {
+    return false
+  }
+}
+
 // Per Befehl (!newsession) gestartete Sessions: id -> Session
 const liveSessions = new Map()
 // Abgemeldete/gestoppte Sessions aus der Liste werfen
@@ -1424,9 +1433,11 @@ export function createSession({ id, dir, phone, onEvent = () => {}, registry = n
       const newId = byQr ? `qr-${Date.now().toString(36)}` : `s-${digits}`
       const newDir = path.join(SESSIONS_DIR, newId)
       pruneLive()
-      if (liveSessions.has(newId) || existsSync(path.join(newDir, 'auth', 'creds.json'))) {
-        return warn(`Für diese Nummer gibt es schon eine Session (${newId}).`)
-      }
+      if (isPaired(newDir)) return warn(`Für diese Nummer gibt es schon eine Session (${newId}).`)
+      liveSessions.get(newId)?.stop()
+      liveSessions.delete(newId)
+      registry?.drop(newId)
+      await rm(newDir, { recursive: true, force: true })
 
       let lastQr = null
       const cleanup = async () => {
@@ -1515,6 +1526,15 @@ export function createSession({ id, dir, phone, onEvent = () => {}, registry = n
     delsession: async (args) => {
       const sid = args[0]
       if (!sid) return warn(`Nutzung: ${PREFIX}delsession <id>\n${PREFIX}sessions zeigt die Liste.`)
+
+      const leftover = path.join(SESSIONS_DIR, sid)
+      if (/^(s-\d+|qr-[a-z0-9]+)$/.test(sid) && existsSync(leftover) && !isPaired(leftover)) {
+        liveSessions.get(sid)?.stop()
+        liveSessions.delete(sid)
+        registry?.drop(sid)
+        await rm(leftover, { recursive: true, force: true })
+        return ok(`Reste von ${sid} gelöscht.`)
+      }
 
       if (registry) {
         if (!registry.list(id).some((m) => m.id === sid)) return warn(`Unbekannte Session. ${PREFIX}sessions zeigt die Liste.`)
@@ -1878,7 +1898,7 @@ export function createSession({ id, dir, phone, onEvent = () => {}, registry = n
       version,
       auth: state,
       logger,
-      browser: android && typeof Browsers.android === 'function' ? Browsers.android('13') : Browsers.ubuntu('Chrome'),
+      browser: (android || state.creds.account) && typeof Browsers.android === 'function' ? Browsers.android('13') : Browsers.ubuntu('Chrome'),
       markOnlineOnConnect: settings.online,
     })
     sock = s
