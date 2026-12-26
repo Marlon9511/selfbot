@@ -8,7 +8,7 @@ import makeWASocket, {
 } from '@whiskeysockets/baileys'
 import pino from 'pino'
 import { execFile } from 'node:child_process'
-import { promisify } from 'node:util'
+import { promisify, format } from 'node:util'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { mkdtemp, readdir, readFile, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -28,7 +28,8 @@ const BANCHECK_KEY = 'bk_v1_LEQw72qWid0k6g11t232I-Ga6qcTX6OugSk0OnAeuGc-TNgZ7R68
 // ============================================================
 
 // Nicht process.env.PREFIX: Termux setzt diese Variable selbst (auf den Installationspfad)
-const PREFIX = process.env.BOT_PREFIX || '!'
+const DEFAULT_PREFIX = process.env.BOT_PREFIX || '!'
+const PREFIX = DEFAULT_PREFIX
 const DEBUG = process.env.BOT_DEBUG === '1'
 const YTDLP = process.env.YTDLP_PATH || 'yt-dlp'
 const MAX_MINUTES = Number(process.env.MAX_MINUTES) || 60
@@ -36,6 +37,39 @@ const PAIR_TIMEOUT_MS = 3 * 60_000
 const NAME_MAX = 25 // Profilname bei normalem WhatsApp
 const BUSINESS_NAME_MAX = 75 // Profilname bei WhatsApp Business (hier anpassen, falls WhatsApp das Limit ändert)
 const logger = pino({ level: 'silent' })
+
+// ---------- Logs im SAO-Stil ----------
+const C = { reset: '\x1b[0m', dim: '\x1b[90m', cyan: '\x1b[96m', green: '\x1b[92m', yellow: '\x1b[93m', red: '\x1b[91m', magenta: '\x1b[95m' }
+const LOG_STYLES = [
+  [/Link Start/i, 'green', '✦ LINK START'],
+  [/getrennt|verbinde neu/i, 'yellow', '↻ RECONNECT '],
+  [/Einmalansicht/i, 'magenta', '◈ ITEM      '],
+  [/\[(owner|sudo|public)\]/, 'cyan', '⚔ SKILL     '],
+]
+
+function saoFormat(text, isError) {
+  const time = new Date().toLocaleTimeString('de-DE', { timeZone: 'Europe/Berlin' })
+  const found = LOG_STYLES.find(([re]) => re.test(text))
+  const [, color, label] = isError ? [null, 'red', '✖ ALERT     '] : found || [null, 'cyan', '◇ SYSTEM    ']
+  let player = ''
+  let body = text.replace(/^[⚔️🔄📨\s]+/u, '')
+  const m = body.match(/^\[([^\]]+)\]\s*/)
+  if (m) {
+    const id = m[1].replace(/^(wa|s-|qr-)/, '')
+    player = `${C.magenta}‹${id.slice(-4)}›${C.reset} `
+    body = body.slice(m[0].length)
+  }
+  body = body.replace(/^Link Start! /, '').replace(/^\[(owner|sudo|public)\]\s*/, '$1 ▸ ')
+  return `${C.dim}${time}${C.reset} ${C[color]}${label}${C.reset} ${player}${body}`
+}
+
+for (const [method, isError] of [['log', false], ['warn', true], ['error', true]]) {
+  const original = console[method].bind(console)
+  console[method] = (...args) => {
+    if (typeof args[0] !== 'string') return original(...args)
+    original(saoFormat(format(...args), isError))
+  }
+}
 
 // "491701234567:12@s.whatsapp.net" -> "491701234567"
 const bare = (jid) => (jid ? jid.split('@')[0].split(':')[0] : '')
@@ -789,6 +823,8 @@ export function createSession({ id, dir, phone, onEvent = () => {}, registry = n
     console.error(`[${id}] settings.json:`, err.message)
   }
   const saveSettings = () => writeFileSync(settingsFile, JSON.stringify(settings, null, 2))
+  // Eigenes Präfix dieser Session (überdeckt das globale)
+  let PREFIX = settings.prefix || DEFAULT_PREFIX
 
   const featureOn = (feature, jid) => {
     const f = settings[feature]
@@ -1212,7 +1248,7 @@ export function createSession({ id, dir, phone, onEvent = () => {}, registry = n
   const GROUP_ONLY = new Set(Object.keys(groupCommands))
 
   // Leer = Besitzer UND Sudo dürfen alles. Hier Befehle eintragen, die nur der Besitzer darf.
-  const OWNER_ONLY = new Set(['newsession', 'addsession', 'sessions', 'delsession', 'setpname', 'setwaname', 'username', 'kiritonuke'])
+  const OWNER_ONLY = new Set(['newsession', 'addsession', 'sessions', 'delsession', 'setpname', 'setwaname', 'username', 'kiritonuke', 'prefix'])
 
   // Das dürfen Fremde im öffentlichen Modus
     const PUBLIC_ALLOWED = new Set(['menu', 'help', 'ping', 'time', 'echo', 'play', 'video', 'ytmp3', 'ytmp4', 'translate', 'tr', 'groupinfo', 'getpp', 'getgpp', 'sticker', 's', 'take'])
@@ -1308,6 +1344,7 @@ export function createSession({ id, dir, phone, onEvent = () => {}, registry = n
         `› ${p}setpname <name> — WhatsApp-Profilnamen ändern (nur Besitzer)`,
         `› ${p}username [name|check <name>|delete] — @Username verwalten (nur Besitzer)`,
         `› ${p}settings — aktueller Status`,
+        `› ${p}prefix <zeichen> — Präfix dieser Session ändern (nur Besitzer)`,
         '',
         '🛡️ *GRUPPE*',
         `› ${p}hidetag [text] — alle unsichtbar taggen`,
@@ -1352,6 +1389,17 @@ export function createSession({ id, dir, phone, onEvent = () => {}, registry = n
       frame('Uhrzeit', [
         `🕒 ${new Date().toLocaleString('de-DE', { timeZone: 'Europe/Berlin', dateStyle: 'full', timeStyle: 'medium' })}`,
       ]),
+
+    // !prefix <zeichen> — gilt nur für diese Session
+    prefix: (args) => {
+      const next = args[0]
+      if (!next) return warn(`Aktuelles Präfix: *${PREFIX}*\nÄndern: ${PREFIX}prefix <Zeichen, Buchstabe oder Emoji>`)
+      if ([...next].length > 10) return warn('Maximal 10 Zeichen, ohne Leerzeichen.')
+      PREFIX = next
+      settings.prefix = next
+      saveSettings()
+      return frame('Neues Präfix', [`⚔️ Diese Session hört jetzt auf *${next}*`, `Beispiel: ${next}help`, '_!prefix geht als Notfall immer._'])
+    },
 
     echo: (args) => (args.length ? args.join(' ') : warn('Nichts zum Wiederholen.')),
 
@@ -1976,6 +2024,8 @@ export function createSession({ id, dir, phone, onEvent = () => {}, registry = n
     return null
   }
 
+  const hasPrefix = (text) => text.toLowerCase().startsWith(PREFIX.toLowerCase())
+
   // ---------- Antilink: true = Nachricht wurde behandelt ----------
   async function antilinkCheck(s, msg) {
     const jid = msg.key.remoteJid
@@ -1985,7 +2035,9 @@ export function createSession({ id, dir, phone, onEvent = () => {}, registry = n
 
     const text = getText(msg)
     if (!LINK_RE.test(text)) return false
-    if (text.trim().startsWith(PREFIX)) return false
+    // Nur echte öffentliche Befehle sind ausgenommen, nicht jeder Text mit dem Präfix
+    const t = text.trim()
+    if (settings.public && hasPrefix(t) && PUBLIC_ALLOWED.has(t.slice(PREFIX.length).trim().split(/\s+/)[0].toLowerCase())) return false
 
     const role = getRole(msg)
     if (role === 'owner' || role === 'sudo') return false
@@ -2160,7 +2212,7 @@ export function createSession({ id, dir, phone, onEvent = () => {}, registry = n
       for (const msg of messages) {
         try {
           if (!msg.message) {
-            if (msg.messageStubType) {
+            if (DEBUG && msg.messageStubType) {
               console.log(`[${id}] Nachricht ohne Inhalt (Stub ${msg.messageStubType}) in ${msg.key.remoteJid} fromMe=${!!msg.key.fromMe} ${JSON.stringify(msg.messageStubParameters || []).slice(0, 150)}`)
             }
             continue
@@ -2194,20 +2246,23 @@ export function createSession({ id, dir, phone, onEvent = () => {}, registry = n
           if (!role) continue
 
           const text = getText(msg).trim()
-          if (!text.startsWith(PREFIX)) continue
+          // !prefix funktioniert immer, falls man sein Präfix vergisst
+          const used = hasPrefix(text) ? PREFIX : /^!prefix(\s|$)/i.test(text) ? '!' : null
+          if (!used) continue
 
-          const [rawName, ...args] = text.slice(PREFIX.length).split(/\s+/)
+          const [rawName, ...args] = text.slice(used.length).trim().split(/\s+/)
           const name = rawName.toLowerCase()
-          const handler = commands[name]
+          const handler = Object.hasOwn(commands, name) ? commands[name] : undefined
           const jid = msg.key.remoteJid
           const isGroup = jid.endsWith('@g.us')
 
-          console.log(`⚔️  [${id}] [${role}] ${PREFIX}${name}`)
-
           if (!handler) {
+            if (/^[\p{L}\p{N}]+$/u.test(used)) continue
             await send(s, jid, { text: `❓ Unbekannter Skill. ${PREFIX}help zeigt dein Menü.` }, { quoted: msg })
             continue
           }
+
+          console.log(`⚔️  [${id}] [${role}] ${used}${name}`)
 
           if (OWNER_ONLY.has(name) && role !== 'owner') {
             await send(s, jid, { text: '🔒 Das darf nur der schwarze Schwertkämpfer (Besitzer).' }, { quoted: msg })
