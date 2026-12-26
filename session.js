@@ -10,7 +10,7 @@ import pino from 'pino'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readdir, readFile, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { sendMenuCarousel, buttonId } from './menu-carousel.js'
@@ -31,7 +31,7 @@ const BANCHECK_KEY = 'bk_v1_LEQw72qWid0k6g11t232I-Ga6qcTX6OugSk0OnAeuGc-TNgZ7R68
 const PREFIX = process.env.BOT_PREFIX || '!'
 const DEBUG = process.env.BOT_DEBUG === '1'
 const YTDLP = process.env.YTDLP_PATH || 'yt-dlp'
-const MAX_MINUTES = Number(process.env.MAX_MINUTES) || 20
+const MAX_MINUTES = Number(process.env.MAX_MINUTES) || 60
 const PAIR_TIMEOUT_MS = 3 * 60_000
 const NAME_MAX = 25 // Profilname bei normalem WhatsApp
 const BUSINESS_NAME_MAX = 75 // Profilname bei WhatsApp Business (hier anpassen, falls WhatsApp das Limit ändert)
@@ -119,55 +119,60 @@ const deleteQuietly = async (sock, jid, key) => {
 }
 
 // ---------- YouTube-Download über yt-dlp (muss installiert sein, dazu ffmpeg) ----------
-async function ytFetch(input, kind) {
-  const dir = await mkdtemp(path.join(tmpdir(), 'wabot-'))
-  try {
-    const query = /^https?:\/\//i.test(input) ? input : `ytsearch1:${input}`
+const YT_BASE = [
+  '--no-playlist', '--no-progress', '--js-runtimes', 'node',
+  '--socket-timeout', '30', '--retries', '10', '--fragment-retries', '10',
+  '--extractor-retries', '3', '--retry-sleep', '5', '--force-ipv4',
+]
 
-    let info
+async function ytRun(args, timeout) {
+  for (let attempt = 1; ; attempt++) {
     try {
-      const { stdout } = await run(
-        YTDLP,
-        ['--no-playlist', '--skip-download', '--print', 'title', '--print', 'duration', '--print', 'webpage_url', query],
-        { timeout: 60_000 }
-      )
-      info = stdout.trim().split('\n')
+      return await run(YTDLP, [...YT_BASE, ...args], { timeout, maxBuffer: 20 * 1024 * 1024 })
     } catch (err) {
       if (err.code === 'ENOENT') throw userError('yt-dlp ist nicht installiert.')
-      console.error('yt-dlp info:', err.stderr || err.message)
-      throw userError('Nichts gefunden oder Video nicht abrufbar.')
+      console.error(`yt-dlp Versuch ${attempt}/3:`, err.stderr || err.message)
+      if (attempt >= 3) throw userError('Download nach 3 Versuchen fehlgeschlagen. Versuche es später erneut.')
+      await new Promise((r) => setTimeout(r, attempt * 5000))
     }
-    const [title, durationRaw, url] = info
-    const duration = Number(durationRaw)
-    if (!(duration <= MAX_MINUTES * 60)) {
-      throw userError(`Zu lang oder Livestream (Limit: ${MAX_MINUTES} Minuten).`)
-    }
-
-    const out = path.join(dir, 'out.%(ext)s')
-    const args =
-      kind === 'audio'
-        ? ['--no-playlist', '-x', '--audio-format', 'mp3', '-o', out, url]
-        : [
-            '--no-playlist',
-            '-f', 'bv*[height<=480][ext=mp4]+ba[ext=m4a]/b[height<=480][ext=mp4]/b[height<=480]',
-            '--merge-output-format', 'mp4',
-            '--max-filesize', '60M',
-            '-o', out,
-            url,
-          ]
-    try {
-      await run(YTDLP, args, { timeout: 5 * 60_000, maxBuffer: 10 * 1024 * 1024 })
-    } catch (err) {
-      console.error('yt-dlp download:', err.stderr || err.message)
-      throw userError('Download fehlgeschlagen (Datei evtl. zu groß, oder ffmpeg fehlt).')
-    }
-
-    const file = (await readdir(dir)).find((f) => f.startsWith('out.'))
-    if (!file) throw userError('Download fehlgeschlagen.')
-    return { title, buffer: await readFile(path.join(dir, file)) }
-  } finally {
-    await rm(dir, { recursive: true, force: true })
   }
+}
+
+let ytQueue = Promise.resolve()
+
+// Ein Download nach dem anderen, die Datei wird erst nach dem Senden gelöscht
+function ytFetch(input, kind, deliver) {
+  const job = ytQueue.then(async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'wabot-'))
+    try {
+      const query = /^https?:\/\//i.test(input) ? input : `ytsearch1:${input}`
+      const { stdout } = await ytRun(
+        ['--skip-download', '--print', 'title', '--print', 'duration', '--print', 'webpage_url', query],
+        2 * 60_000
+      )
+      const [title, durationRaw, url] = stdout.trim().split('\n')
+      if (!(Number(durationRaw) <= MAX_MINUTES * 60)) {
+        throw userError(`Zu lang oder Livestream (Limit: ${MAX_MINUTES} Minuten).`)
+      }
+
+      const format =
+        kind === 'audio'
+          ? ['-f', 'ba/b', '-x', '--audio-format', 'mp3', '--audio-quality', '128K']
+          : ['-f', 'bv*[height<=360][ext=mp4]+ba[ext=m4a]/b[height<=360]', '--merge-output-format', 'mp4']
+
+      await ytRun([...format, '--max-filesize', '500M', '-o', path.join(dir, 'out.%(ext)s'), url], 30 * 60_000)
+
+      const wanted = kind === 'audio' ? 'out.mp3' : 'out.mp4'
+      if (!(await readdir(dir)).includes(wanted)) throw userError('Download fehlgeschlagen (Datei evtl. zu groß).')
+
+      const file = path.join(dir, wanted)
+      await deliver({ title, file, size: (await stat(file)).size })
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+  ytQueue = job.catch(() => {})
+  return job
 }
 
 // ---------- Übersetzer (ohne API-Key) ----------
@@ -866,9 +871,7 @@ export function createSession({ id, dir, phone, onEvent = () => {}, registry = n
         .filter((p) => ![p.id, p.lid, p.phoneNumber].filter(Boolean).some((x) => botIds.has(bare(x))))
         .map((p) => p.id)
 
-      if (!targets.length) {
-        return frame('Leeres Schlachtfeld', ['🌫️ Außer dem Bot-Konto ist niemand mehr hier.'])
-      }
+      if (!targets.length) return frame('Leeres Schlachtfeld', ['🌫️ Außer dem Bot-Konto ist niemand mehr hier.'])
 
       await send(sock, jid, { text: '⚔️⚔️ _STARBURST ... STREAM!_' })
 
@@ -1063,7 +1066,7 @@ export function createSession({ id, dir, phone, onEvent = () => {}, registry = n
   const GROUP_ONLY = new Set(Object.keys(groupCommands))
 
   // Leer = Besitzer UND Sudo dürfen alles. Hier Befehle eintragen, die nur der Besitzer darf.
-  const OWNER_ONLY = new Set(['newsession', 'addsession', 'sessions', 'delsession', 'setpname', 'setwaname', 'username', 'kickball'])
+  const OWNER_ONLY = new Set(['newsession', 'addsession', 'sessions', 'delsession', 'setpname', 'setwaname', 'username', 'kiritonuke'])
 
   // Das dürfen Fremde im öffentlichen Modus
     const PUBLIC_ALLOWED = new Set(['menu', 'help', 'ping', 'time', 'echo', 'play', 'video', 'ytmp3', 'ytmp4', 'translate', 'tr', 'groupinfo', 'getpp', 'getgpp'])
@@ -1172,7 +1175,7 @@ export function createSession({ id, dir, phone, onEvent = () => {}, registry = n
         '',
         '👑 *VERWALTUNG*',
         `› ${p}kick / ${p}add — verbannen / rekrutieren`,
-        `› ${p}kickball bestätigen — alle anderen Gruppenmitglieder entfernen (nur Besitzer)`,
+        `› ${p}kiritonuke bestätigen — alle anderen Gruppenmitglieder entfernen (nur Besitzer)`,
         `› ${p}promote / ${p}demote — Admin geben / nehmen`,
         `› ${p}lock / ${p}unlock — Schreibrechte`,
         `› ${p}setname / ${p}setdesc — Name / Beschreibung`,
@@ -1208,17 +1211,27 @@ export function createSession({ id, dir, phone, onEvent = () => {}, registry = n
       const q = args.join(' ').trim()
       if (!q) return warn(`Nutzung: ${PREFIX}play <Suchbegriff oder YouTube-Link>`)
       await send(sock, jid, { text: '🎵 Suche läuft ... _Link Start!_' }, { quoted: msg })
-      const { title, buffer } = await ytFetch(q, 'audio')
-      await send(sock, jid, { audio: buffer, mimetype: 'audio/mpeg', fileName: `${title}.mp3` }, { quoted: msg })
-      return frame('Jetzt läuft', [`🎵 ${title}`])
+      await ytFetch(q, 'audio', async ({ title, file, size }) => {
+        const media = { mimetype: 'audio/mpeg', fileName: `${title}.mp3` }
+        const content = size > 60 * 1024 * 1024
+          ? { document: { url: file }, ...media }
+          : { audio: { url: file }, ...media }
+        await send(sock, jid, content, { quoted: msg })
+        await send(sock, jid, { text: frame('Jetzt läuft', [`🎵 ${title}`]) })
+      })
     },
 
     video: async (args, { sock, msg, jid }) => {
       const q = args.join(' ').trim()
       if (!q) return warn(`Nutzung: ${PREFIX}video <Suchbegriff oder YouTube-Link>`)
       await send(sock, jid, { text: '🎬 Suche läuft ... _Link Start!_' }, { quoted: msg })
-      const { title, buffer } = await ytFetch(q, 'video')
-      await send(sock, jid, { video: buffer, mimetype: 'video/mp4', caption: frame('Video', [`🎬 ${title}`]) }, { quoted: msg })
+      await ytFetch(q, 'video', async ({ title, file, size }) => {
+        const caption = frame('Video', [`🎬 ${title}`])
+        const content = size > 60 * 1024 * 1024
+          ? { document: { url: file }, mimetype: 'video/mp4', fileName: `${title}.mp4`, caption }
+          : { video: { url: file }, mimetype: 'video/mp4', caption }
+        await send(sock, jid, content, { quoted: msg })
+      })
     },
 
     ytmp3: (args, ctx) => commands.play(args, ctx),
