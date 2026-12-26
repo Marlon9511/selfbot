@@ -846,9 +846,18 @@ export function createSession({ id, dir, phone, onEvent = () => {}, registry = n
     promote: participantCmd('promote', 'Befördert', '👑'),
     demote: participantCmd('demote', 'Degradiert', '⬇️'),
 
-    kickball: async (args, { sock, jid }) => {
+        kiritonuke: async (args, { sock, jid }) => {
       if (args.join(' ').toLowerCase() !== 'bestätigen') {
-        return warn(`Entfernt alle anderen Mitglieder aus dieser Gruppe. Das Bot-Konto bleibt.\nZum Ausführen: ${PREFIX}kickball bestätigen`)
+        return frame('⚠️ Boss-Raum', [
+          '🗡️ _„Sobald ich beide Schwerter ziehe, gibt es kein Zurück.“_',
+          '',
+          '☠️ Skill: *STARBURST STREAM*',
+          '🚪 Wirkung: Alle anderen Mitglieder werden entfernt',
+          '🛡️ Verschont: Nur das Bot-Konto',
+          '',
+          '⚔️ Zum Entfesseln:',
+          `› *${PREFIX}kiritonuke bestätigen*`,
+        ])
       }
 
       const meta = await sock.groupMetadata(jid)
@@ -857,13 +866,25 @@ export function createSession({ id, dir, phone, onEvent = () => {}, registry = n
         .filter((p) => ![p.id, p.lid, p.phoneNumber].filter(Boolean).some((x) => botIds.has(bare(x))))
         .map((p) => p.id)
 
-      if (!targets.length) return warn('Außer dem Bot-Konto sind keine Mitglieder in der Gruppe.')
+      if (!targets.length) {
+        return frame('Leeres Schlachtfeld', ['🌫️ Außer dem Bot-Konto ist niemand mehr hier.'])
+      }
+
+      await send(sock, jid, { text: '⚔️⚔️ _STARBURST ... STREAM!_' })
 
       const results = await sock.groupParticipantsUpdate(jid, targets, 'remove')
       const removed = results.filter((r) => String(r.status) === '200').length
-      return frame('Kickball', [
-        `🚪 Erfolgreich entfernt: *${removed}/${targets.length}*`,
-        ...(removed < targets.length ? ['Einige Mitglieder konnten nicht entfernt werden. Prüfe die Gruppenrechte.'] : []),
+      const failed = targets.length - removed
+      const filled = Math.round((removed / targets.length) * 10)
+
+      return frame(failed ? 'Kampf beendet' : '🏆 Congratulations', [
+        '💥 *16-Treffer-Combo ausgeführt!*',
+        '',
+        `${'🟦'.repeat(filled)}${'⬛'.repeat(10 - filled)}`,
+        `🚪 Entfernt: *${removed}/${targets.length}*`,
+        ...(failed
+          ? [`🛡️ Überlebt: *${failed}*`, '_Prüfe die Gruppenrechte des Bots._']
+          : ['✨ _Alle Gegner in Polygone zerfallen._']),
       ])
     },
 
