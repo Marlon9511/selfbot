@@ -1315,94 +1315,76 @@ export function createSession({ id, dir, phone, onEvent = () => {}, registry = n
     const commands = {
     help: () => {
       const p = PREFIX
-      const box = (title, rows) => [`╭─「 ${title} 」`, ...rows.map((r) => `│ ${r}`), '╰───────────────']
-      const cmd = (name, info) => `${p}${name} » ${info}`
-
-      // Reaktionen: 4 pro Zeile
-      const names = Object.keys(REACTION_COMMANDS)
-      const reactions = []
-      for (let i = 0; i < names.length; i += 4) reactions.push(names.slice(i, i + 4).map((n) => p + n).join(' '))
-
       return [
-        '⚔️ *KIRITO-BOT* ⚔️',
+        `⚔️ *KIRITO-BOT* ⚔️`,
         '_Der schwarze Schwertkämpfer_',
-        `Präfix: *${p}*`,
+        LINE,
+        '🗡️ *ALLGEMEIN*',
+        `› ${p}ping — Reaktionszeit`,
+        `› ${p}time — Uhrzeit`,
+        `› ${p}echo <text> — Text wiederholen`,
+        `› ${p}help — dieses Menü`,
         '',
-        ...box('🗡️ *ALLGEMEIN*', [
-          cmd('help', 'dieses Menü'),
-          cmd('menu', 'Karten-Menü'),
-          cmd('ping', 'Reaktionszeit'),
-          cmd('time', 'Uhrzeit'),
-          cmd('echo <text>', 'wiederholen'),
-          cmd('translate <von> <nach>', 'übersetzen'),
-          cmd('todo [text]', 'Quest-Log'),
-          cmd('todo done|del <nr>', 'abhaken / löschen'),
-          cmd('todo clear', 'alles leeren'),
-        ]),
+        '🎵 *MEDIEN*',
+        `› ${p}play <suche/link> — MP3 von YouTube`,
+        `› ${p}video <suche/link> — MP4 von YouTube`,
+        `› ${p}ytmp3 / ${p}ytmp4 <link> — wie oben`,
+        `› ${p}translate <von> <nach> — Antwort auf Nachricht übersetzen (z. B. ${p}translate jp de)`,
+        `› ${p}device — Gerät, Version, Land, Anbieter und Msg-ID (Antwort auf Nachricht)`,
+        `› ${p}getpp [@person] — Profilbild holen (auch als Antwort auf Nachricht)`,
+        `› ${p}getgpp — Gruppenbild holen`,
+        `› ${p}sticker / ${p}s [name] — Sticker aus Bild, Video, Gif oder Nachricht`,
+        `› ${p}take [name] — Sticker übernehmen (Antwort darauf)`,
+        `› ${p}vv — Einmalansicht als normale Nachricht (Antwort darauf; ${p}vv me = an dich selbst)`,
         '',
-        ...box('🎵 *MEDIEN*', [
-          cmd('play <suche>', 'MP3'),
-          cmd('video <suche>', 'MP4'),
-          cmd('sticker / ' + p + 's', 'Sticker erstellen'),
-          cmd('take [name]', 'Sticker klauen'),
-          cmd('vv [me]', 'Einmalansicht'),
-          cmd('getpp [@person]', 'Profilbild'),
-          cmd('getgpp', 'Gruppenbild'),
-          cmd('device', 'Geräte-Info'),
-        ]),
+        '🔎 *BAN-CHECK (Besitzer & Sudo)*',
+        `› ${p}bancheck <nummer> — Status, Art, Einspruch, Grund`,
+        `› ${p}bancheck <nr1> <nr2> ... — mehrere Nummern (bis 20)`,
+        `› ${p}einspruch <nummer> — Einspruch einreichen`,
+        `› ${p}einspruchstatus <nummer> — Stand des Einspruchs`,
         '',
-        ...box('🛡️ *GRUPPE*', [
-          cmd('groupinfo', 'Infos'),
-          cmd('setname <name>', 'Name ändern'),
-          cmd('setdesc <text>', 'Beschreibung ändern'),
-          cmd('link / ' + p + 'revoke', 'Einladungslink'),
-          cmd('lock / ' + p + 'unlock', 'Schreibrechte'),
-          cmd('tagall / ' + p + 'hidetag', 'alle taggen'),
-          cmd('admins', 'Admins rufen'),
-        ]),
+        '🎭 *REAKTIONEN* (@person markieren oder auf Nachricht antworten)',
+        Object.keys(REACTION_COMMANDS).map((k) => p + k).join('  '),
         '',
-        ...box('👑 *MODERATION*', [
-          cmd('kick / ' + p + 'add', 'entfernen / hinzufügen'),
-          cmd('promote / ' + p + 'demote', 'Admin geben / nehmen'),
-          cmd('mute @person 30m', 'stumm'),
-          cmd('unmute @person|all', 'entstummen'),
-          cmd('mutelist', 'wer ist stumm'),
-          cmd('antilink on|kick|off', 'Links sperren'),
-          cmd('del', 'Nachricht löschen'),
-          cmd('kiritonuke', 'Gruppe leeren'),
-        ]),
+        '⚙️ *EINSTELLUNGEN (Besitzer & Sudo)*',
+        `› ${p}autoread on|off — Chat automatisch lesen`,
+        `› ${p}autoread groups|private on|off — alle Gruppen / Privatchats`,
+        `› ${p}autotyping on|off — "schreibt ..." anzeigen (gleiche Optionen)`,
+        `› ${p}online on|off — immer online`,
+        `› ${p}public on|off — Bot für alle öffnen`,
+        `› ${p}setpname <name> — WhatsApp-Profilnamen ändern (nur Besitzer)`,
+        `› ${p}username [name|check <name>|delete] — @Username verwalten (nur Besitzer)`,
+        `› ${p}settings — aktueller Status`,
+        `› ${p}sudo lock|unlock <befehl> / ${p}sudo locks — Sudo einschränken`,
+        `› ${p}todo <text> — Notiz speichern (auch als Antwort), ${p}todo = Liste`,
+        `› ${p}todo done|del <nr> / ${p}todo clear — abhaken / löschen`,
+        `› ${p}backup — Daten als ZIP an dich selbst (nur Besitzer)`,
+        `› ${p}prefix <zeichen> — Präfix dieser Session ändern (nur Besitzer)`,
+        '› resetprefix — Präfix zurücksetzen (ohne Präfix schreiben)',
         '',
-        ...box('🔎 *BAN-CHECK*', [
-          cmd('bancheck <nr> ...', 'Status prüfen'),
-          cmd('einspruch <nr>', 'Einspruch senden'),
-          cmd('einspruchstatus <nr>', 'Stand ansehen'),
-        ]),
+        '🛡️ *GRUPPE*',
+        `› ${p}hidetag [text] — alle unsichtbar taggen`,
+        `› ${p}tagall [text] — alle sichtbar taggen`,
+        `› ${p}admins [text] — Admins taggen`,
+        `› ${p}groupinfo — Infos zur Gruppe`,
+        `› ${p}link / ${p}revoke — Einladungslink`,
+        `› ${p}del — Antwort auf Nachricht löscht sie`,
+        `› ${p}antilink on|kick|off — Links verbieten`,
+        `› ${p}mute @person 30m — Nachrichten der Person löschen (30s, 10m, 2h, 1d, 1h30m)`,
+        `› ${p}unmute @person|all — wieder erlauben`,
+        `› ${p}mutelist — wer ist stumm`,
         '',
-        ...box('⚙️ *EINSTELLUNGEN*', [
-          cmd('settings', 'Status'),
-          cmd('prefix <zeichen>', 'Präfix ändern'),
-          'resetprefix » Präfix zurücksetzen',
-          cmd('public on|off', 'für alle öffnen'),
-          cmd('online on|off', 'immer online'),
-          cmd('autoread [groups|private] on|off', 'lesen'),
-          cmd('autotyping [groups|private] on|off', 'tippen'),
-          cmd('setpname <name>', 'Profilname'),
-          cmd('username [name|check|delete]', '@Username'),
-        ]),
-        '',
-        ...box('🤝 *SUDO & SESSIONS*', [
-          cmd('sudo add|del|list', 'Verbündete'),
-          cmd('sudo lock|unlock <befehl>', 'einschränken'),
-          cmd('sudo locks', 'Sperren ansehen'),
-          cmd('newsession <nummer>|qr', 'neue Session'),
-          cmd('sessions', 'Liste'),
-          cmd('delsession <id>', 'löschen'),
-          cmd('backup', 'Daten als ZIP'),
-          cmd('setpic <karte>', 'Menü-Bild (Hauptowner)'),
-        ]),
-        '',
-        ...box('🎭 *REAKTIONEN*', reactions),
-        '',
+        '👑 *VERWALTUNG*',
+        `› ${p}kick / ${p}add — verbannen / rekrutieren`,
+        `› ${p}kiritonuke bestätigen — alle anderen Gruppenmitglieder entfernen (nur Besitzer)`,
+        `› ${p}promote / ${p}demote — Admin geben / nehmen`,
+        `› ${p}lock / ${p}unlock — Schreibrechte`,
+        `› ${p}setname / ${p}setdesc — Name / Beschreibung`,
+        `› ${p}sudo add|del|list — Verbündete mit Vollzugriff`,
+        `› ${p}newsession qr|<nummer> — neue Session (QR-Code / Kopplungscode, nur Besitzer)`,
+        `› ${p}newsession android qr|<nummer> — Session als Android-Gerät (für ${p}vv nötig)`,
+        `› ${p}sessions / ${p}delsession <id> — Sessions anzeigen / löschen`,
+        LINE,
         '🖤 _Link Start!_',
       ].join('\n')
     },
@@ -2151,26 +2133,13 @@ export function createSession({ id, dir, phone, onEvent = () => {}, registry = n
     if (key.fromMe) return 'owner'
     if (ids.some((x) => OWNER_IDS.has(x))) return 'owner'
     // Hauptowner: Owner-Rechte per Privatchat (in Gruppen nicht, sonst antworten alle Sessions)
-    if (!isGroup && isMainOwner(msg)) return 'owner'
+    if (!isGroup && ids.includes(MAIN_OWNER)) return 'owner'
     if (ids.some((x) => sudoSet.has(x))) return 'sudo'
     if (settings.public) return 'public'
     return null
   }
 
   const hasPrefix = (text) => text.toLowerCase().startsWith(PREFIX.toLowerCase())
-
-  // true = Absender ist der Hauptowner (für globale Befehle wie !setpic, auch in Gruppen)
-  function isMainOwner(msg) {
-    const key = msg.key
-    const chat = key.remoteJid
-    if (!chat) return false
-    const isGroup = chat.endsWith('@g.us')
-    const ids = (isGroup ? [key.participant, key.participantAlt] : [chat, key.remoteJidAlt, key.participant, key.participantAlt])
-      .filter(Boolean)
-      .map(bare)
-    if (key.fromMe && bare(sock?.user?.id) === MAIN_OWNER) return true
-    return ids.includes(MAIN_OWNER)
-  }
 
   // ---------- Antilink: true = Nachricht wurde behandelt ----------
   async function antilinkCheck(s, msg) {
@@ -2439,7 +2408,7 @@ export function createSession({ id, dir, phone, onEvent = () => {}, registry = n
             continue
           }
 
-          const reply = await handler(args, { sock: s, msg, jid, role, mainOwner: isMainOwner(msg) })
+          const reply = await handler(args, { sock: s, msg, jid, role })
           if (reply) await send(s, jid, { text: reply }, { quoted: msg })
         } catch (err) {
           console.error(`[${id}] Fehler bei Nachricht:`, err)
