@@ -667,6 +667,23 @@ async function textToStickerWebp(text) {
   }
 }
 
+// Tonspur eines Videos für Sound-Sticker (Ogg Opus). null, wenn das Video keinen Ton hat
+async function toStickerSound(buffer) {
+  const dir = await mkdtemp(path.join(tmpdir(), 'wabot-'))
+  try {
+    const input = path.join(dir, 'in')
+    const out = path.join(dir, 'out.ogg')
+    writeFileSync(input, buffer)
+    await run('ffmpeg', ['-y', '-t', '6', '-i', input, '-vn', '-ac', '1', '-c:a', 'libopus', '-b:a', '48k', out], { timeout: 60_000 })
+    return await readFile(out)
+  } catch (err) {
+    console.log('sticker ton: keine Tonspur oder Fehler:', err.code || err.message.slice(0, 100))
+    return null
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+}
+
 // Paketname und Autor in die WebP-Datei schreiben
 async function setStickerInfo(webp, pack, author) {
   let WebP
@@ -861,6 +878,15 @@ export function createSession({ id, dir, phone, onEvent = () => {}, registry = n
       })
     voCache.set(msg.key.id, job)
     if (voCache.size > VO_MAX_ITEMS) voCache.delete(voCache.keys().next().value)
+  }
+
+  // Ton von empfangenen Sound-Stickern (für !take)
+  const stickerSounds = new Map()
+  const cacheStickerSound = (msg) => {
+    const audio = normalizeMessageContent(msg.message)?.stickerMessage?.audioMessage
+    if (!audio) return
+    stickerSounds.set(msg.key.id, audio)
+    if (stickerSounds.size > 200) stickerSounds.delete(stickerSounds.keys().next().value)
   }
 
   const sentIds = new Set()
@@ -1375,20 +1401,26 @@ export function createSession({ id, dir, phone, onEvent = () => {}, registry = n
       }
       if (src[type].viewOnce) return warn('Aus Einmalansichten mache ich keine Sticker.')
 
-      const webp = await toStickerWebp(await downloadMedia(type, src[type]), type === 'videoMessage')
+      const buffer = await downloadMedia(type, src[type])
+      const webp = await toStickerWebp(buffer, type === 'videoMessage')
+      const sound = type === 'videoMessage' ? await toStickerSound(buffer) : null
       const sticker = await setStickerInfo(webp, args.join(' ') || 'Kirito-Bot', msg.pushName || 'Kirito')
-      await send(sock, jid, { sticker }, { quoted: msg })
+      await send(sock, jid, { sticker, ...(sound ? { sound } : {}) }, { quoted: msg })
     },
     s: (args, ctx) => commands.sticker(args, ctx),
 
     // !take [Paketname] — Antwort auf Sticker: unter eigenem Namen neu senden
     take: async (args, { sock, msg, jid }) => {
-      const media = normalizeMessageContent(ctxInfo(msg)?.quotedMessage)?.stickerMessage
+      const info = ctxInfo(msg)
+      const media = normalizeMessageContent(info?.quotedMessage)?.stickerMessage
       if (!media) return warn(`Antworte auf einen Sticker mit ${PREFIX}take [Name]`)
       if (media.isLottie) return warn('Lottie-Sticker kann ich nicht übernehmen.')
       const name = msg.pushName || 'Kirito'
       const sticker = await setStickerInfo(await downloadMedia('stickerMessage', media), args.join(' ') || name, name)
-      await send(sock, jid, { sticker }, { quoted: msg })
+      // Zitate enthalten den Ton nicht, deshalb beim Eintreffen gemerkt
+      const audio = media.audioMessage || stickerSounds.get(info.stanzaId)
+      const sound = audio ? await downloadMedia('audioMessage', audio) : null
+      await send(sock, jid, { sticker, ...(sound ? { sound } : {}) }, { quoted: msg })
     },
 
     ytmp3: (args, ctx) => commands.play(args, ctx),
@@ -2136,6 +2168,7 @@ export function createSession({ id, dir, phone, onEvent = () => {}, registry = n
           if (sentIds.has(msg.key.id)) continue
 
           cacheViewOnce(msg)
+          cacheStickerSound(msg)
 
           const ts = Number(msg.messageTimestamp) || 0
           if (ts && ts < startedAt - 30) continue
